@@ -32,6 +32,9 @@ Licensed under the [MIT License](LICENSE).
 - **Keep or Delete Originals Safely:**
   - **Keep Old (default):** Places the verified `.mkv` output and preserves the original (renaming same-name `.mkv` originals to `<name>.mkv.hevc_bak`, or leaving `.mp4`/`.avi`/etc. originals untouched alongside the new `.mkv`).
   - **Delete Verified:** Requires an explicit confirmation dialog before starting and only deletes an original after **every** verification check and copy-back byte-size check succeeds.
+- **Live Bottom Telemetry Bar & System Stats Page:**
+  - Always-visible bottom status bar displaying live 1s-sampled **CPU %**, **GPU %**, VRAM, GPU temperature & power draw, and system RAM.
+  - Dedicated **System Stats** page (opened from the bottom bar) with live CPU & GPU utilization bars, 60-second history bar charts, VRAM/RAM breakdowns, and active hardware target summary (reads Linux `/proc/stat`, `/proc/meminfo`, AMD/Intel DRM sysfs `gpu_busy_percent` + `hwmon`, and NVIDIA `nvidia-smi`).
 - **Before → After Savings Report:**
   - KPI summary cards (**Before**, **After**, **Space Saved**, **Progress**).
   - Visual Blue (new HEVC footprint) vs. Green (reclaimed storage) comparison bars for both the full batch and each individual file.

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::{AppHandle, ColorScheme, TextEdit};
 
@@ -20,6 +20,7 @@ use crate::media::{
     run_ffmpeg_with_progress, run_handbrake_with_progress, safe_finalize_output,
     unix_timestamp_now, verify_output,
 };
+use crate::stats::{SystemStats, TelemetryReader};
 
 const MAX_LOG_LINES: usize = 600;
 
@@ -30,6 +31,7 @@ pub enum ActiveTab {
     Encoding,
     Report,
     Logs,
+    Stats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +124,7 @@ pub struct AppState {
     pub drop_hover: bool,
     pub session_records: Vec<HistoryRecord>,
     pub history_records: Vec<HistoryRecord>,
+    pub system_stats: SystemStats,
     pub logs: Vec<String>,
 }
 
@@ -152,6 +155,7 @@ impl Default for AppState {
             drop_hover: false,
             session_records: Vec::new(),
             history_records: Vec::new(),
+            system_stats: SystemStats::default(),
             logs: vec!["RibbonMux ready. Point to a media directory and click Analyze.".into()],
         }
     }
@@ -161,12 +165,36 @@ impl AppState {
     pub fn load_live(app_handle: Option<AppHandle<AppState>>) -> Self {
         let tools = ToolChain::detect();
         let history_records = load_history();
+        let preferred_gpu = tools
+            .vaapi_gpu_name
+            .clone()
+            .or_else(|| tools.nvenc_gpu_name.clone());
+        let has_nvenc = tools.nvenc_gpu_name.is_some();
+
         let mut s = Self {
-            app_handle,
+            app_handle: app_handle.clone(),
             tools,
             history_records,
             ..Self::default()
         };
+
+        if let Some(handle) = app_handle {
+            std::thread::spawn(move || {
+                let mut reader = TelemetryReader::new(preferred_gpu, has_nvenc);
+                let mut stats = SystemStats::default();
+                // Short initial sleep so first /proc/stat delta is non-zero right after launch
+                std::thread::sleep(Duration::from_millis(250));
+                loop {
+                    reader.sample_into(&mut stats);
+                    let snap = stats.clone();
+                    handle.update(move |state, tx| {
+                        state.system_stats = snap;
+                        tx.instant();
+                    });
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            });
+        }
 
         if let Ok(home) = std::env::var("HOME") {
             let videos = PathBuf::from(&home).join("Videos");
@@ -299,6 +327,7 @@ impl AppState {
             preset: "medium".into(),
         }];
         s.history_records = s.session_records.clone();
+        s.system_stats = SystemStats::demo_stats();
         s.logs.push("[demo] Analyzed 3 video files (1 convertible, 1 already HEVC, 1 converted).".into());
         s
     }

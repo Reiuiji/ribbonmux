@@ -59,13 +59,22 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         hair: 1.0 / cx.env().scale.max(1.0),
     };
 
-    let body = row()
+    let main_split = row()
         .key("root-split")
         .w_full()
-        .h_full()
+        .grow(1.0)
+        .min_h(0.0)
         .fill(t.bg)
         .child(sidebar(s, &kit, pal))
         .child(detail_pane(s, &kit, pal));
+
+    let body = col()
+        .key("root-frame")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(main_split)
+        .child(bottom_status_bar(s, &kit, pal));
 
     let mut root = el()
         .key("root-stack")
@@ -676,15 +685,16 @@ fn detail_pane(s: &AppState, kit: &Kit, pal: Palette) -> El {
         ));
 
     let tab_idx = match s.tab {
-        ActiveTab::Queue => 0,
-        ActiveTab::Encoding => 1,
-        ActiveTab::Report => 2,
-        ActiveTab::Logs => 3,
+        ActiveTab::Queue => Some(0),
+        ActiveTab::Encoding => Some(1),
+        ActiveTab::Report => Some(2),
+        ActiveTab::Logs => Some(3),
+        ActiveTab::Stats => None,
     };
 
     let tabs = SegmentedControl::new(
         &["Queue", "Encoding Options", "Savings Report", "Logs"],
-        Some(tab_idx),
+        tab_idx,
     )
     .fit()
     .as_tabs()
@@ -778,6 +788,7 @@ fn detail_pane(s: &AppState, kit: &Kit, pal: Palette) -> El {
         ActiveTab::Encoding => encoding_tab(s, kit, pal),
         ActiveTab::Report => report_tab(s, kit, pal),
         ActiveTab::Logs => logs_tab(s, kit, pal),
+        ActiveTab::Stats => stats_tab(s, kit, pal),
     };
 
     content.child(tab_body.grow(1.0).min_h(0.0))
@@ -2229,6 +2240,482 @@ fn logs_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .radius(radius::MD)
                 .fill(pal.t.card)
                 .border(pal.hair, pal.t.card_border),
+        )
+}
+
+fn usage_color(pal: Palette, pct: f32) -> Color {
+    if pct >= 85.0 {
+        pal.danger
+    } else if pct >= 60.0 {
+        pal.warning
+    } else {
+        pal.success
+    }
+}
+
+fn mini_meter(pal: Palette, label: &str, pct: Option<f32>, bar_color: Color) -> El {
+    let val_str = match pct {
+        Some(p) => format!("{label} {p:>4.1}%"),
+        None => format!("{label}  N/A"),
+    };
+    let frac = pct.map(|p| (p / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+
+    row()
+        .gap(space::S2)
+        .center_y()
+        .child(text(val_str).font(MONO_FONT).color(pal.t.text))
+        .child(
+            row()
+                .w(56.0)
+                .h(7.0)
+                .radius(3.5)
+                .fill(pal.t.bg)
+                .border(pal.hair, pal.t.card_border)
+                .clip_rounded(3.5)
+                .child(el().h_full().w_frac(frac).fill(bar_color)),
+        )
+}
+
+fn bottom_status_bar(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let st = &s.system_stats;
+    let cpu_col = usage_color(pal, st.cpu_pct);
+    let gpu_pct = st.gpu_pct();
+    let gpu_col = gpu_pct
+        .map(|p| usage_color(pal, p))
+        .unwrap_or(pal.t.text_secondary);
+
+    let mut left_group = row()
+        .gap(SPACE_4)
+        .center_y()
+        .child(mini_meter(pal, "CPU", Some(st.cpu_pct), cpu_col))
+        .child(mini_meter(pal, "GPU", gpu_pct, gpu_col));
+
+    if let Some(ref g) = st.gpu {
+        let mut extras = Vec::new();
+        if let (Some(u), Some(t)) = (g.vram_used_bytes, g.vram_total_bytes) {
+            if t > 0 {
+                extras.push(format!("VRAM {} / {}", format_bytes(u), format_bytes(t)));
+            }
+        }
+        if let Some(tc) = g.temp_c {
+            extras.push(format!("{tc:.0}°C"));
+        }
+        if let Some(pw) = g.power_watts {
+            extras.push(format!("{pw:.0} W"));
+        }
+        if !extras.is_empty() {
+            left_group = left_group.child(
+                text(extras.join(" · "))
+                    .font(CAPTION_FONT)
+                    .color(pal.t.text_secondary),
+            );
+        }
+    }
+
+    if st.ram_total_bytes > 0 {
+        left_group = left_group.child(
+            text(format!(
+                "RAM {} / {}",
+                format_bytes(st.ram_used_bytes),
+                format_bytes(st.ram_total_bytes)
+            ))
+            .font(CAPTION_FONT)
+            .color(pal.t.text_secondary),
+        );
+    }
+
+    let on_stats = s.tab == ActiveTab::Stats;
+    let stats_btn = Button::new(if on_stats {
+        "Stats Page (Active)"
+    } else {
+        "System Stats"
+    })
+    .variant(if on_stats {
+        ButtonVariant::Contrast
+    } else {
+        ButtonVariant::Outline
+    })
+    .control_size(ControlSize::Small)
+    .on_press(|s: &mut AppState| {
+        s.tab = if s.tab == ActiveTab::Stats {
+            ActiveTab::Queue
+        } else {
+            ActiveTab::Stats
+        };
+    })
+    .build(kit)
+    .key("stats-bar-btn");
+
+    let right_group = row()
+        .gap(space::S2)
+        .center_y()
+        .child(
+            text(format!(
+                "{} · {}",
+                s.config.backend.label(),
+                s.config.encoder_detail()
+            ))
+            .font(CAPTION_FONT)
+            .color(pal.t.text_secondary),
+        )
+        .child(stats_btn);
+
+    row()
+        .key("bottom-status-bar")
+        .w_full()
+        .h(40.0)
+        .px(SPACE_4)
+        .justify_between()
+        .center_y()
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(left_group)
+        .child(right_group)
+}
+
+fn history_spark_bars(
+    pal: Palette,
+    history: &std::collections::VecDeque<f32>,
+    bar_color: Color,
+) -> El {
+    let slots = 36usize;
+    let mut bars = row()
+        .w_full()
+        .h(72.0)
+        .px(space::S2)
+        .py(space::S1)
+        .gap(3.0)
+        .items_end()
+        .radius(radius::SM)
+        .fill(pal.t.bg)
+        .border(pal.hair, pal.t.card_border);
+
+    let len = history.len();
+    let pad = slots.saturating_sub(len);
+    for _ in 0..pad {
+        bars = bars.child(
+            el().grow(1.0)
+                .h(3.0)
+                .radius(2.0)
+                .fill(pal.t.card_border.alpha(0.35)),
+        );
+    }
+    let skip = len.saturating_sub(slots);
+    for &pct in history.iter().skip(skip) {
+        let h = ((pct / 100.0).clamp(0.04, 1.0) * 60.0).max(3.0);
+        bars = bars.child(
+            el().grow(1.0)
+                .h(h)
+                .radius(2.0)
+                .fill(bar_color),
+        );
+    }
+    bars
+}
+
+fn stats_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let st = &s.system_stats;
+    let cpu_col = usage_color(pal, st.cpu_pct);
+    let ram_pct = st.ram_pct();
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S2)
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    text("System Telemetry & Live Utilization")
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                )
+                .child(
+                    text("Live 1s sampling of host CPU, system memory, and GPU hardware sensors.")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            Button::new("Back to Queue")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|s: &mut AppState| s.tab = ActiveTab::Queue)
+                .build(kit)
+                .key("stats-back-btn"),
+        );
+
+    // CPU Card
+    let cpu_badges = row()
+        .gap(space::S2)
+        .center_y()
+        .child(Badge::new("CPU").variant(BadgeVariant::Accent).build(kit))
+        .child(
+            Badge::new(format!("{} threads", st.cpu_threads))
+                .variant(BadgeVariant::Neutral)
+                .build(kit),
+        )
+        .child(
+            Badge::new(format!("RAM {:.0}%", ram_pct))
+                .variant(BadgeVariant::Neutral)
+                .build(kit),
+        );
+
+    let cpu_card = col()
+        .key("stats-cpu-card")
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .gap(space::S2)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text("CPU Utilization").font(type_::LABEL).color(pal.t.text))
+                        .child(
+                            text(st.cpu_model.clone())
+                                .truncate()
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    text(format!("{:.1}%", st.cpu_pct))
+                        .font(KPI_VALUE_FONT)
+                        .color(cpu_col),
+                ),
+        )
+        .child(cpu_badges)
+        .child(
+            Progress::new(Some((st.cpu_pct / 100.0).clamp(0.0, 1.0)))
+                .label("Aggregate CPU Load")
+                .show_value()
+                .build(kit),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Recent CPU History (1s intervals)")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(history_spark_bars(pal, &st.cpu_history, pal.accent)),
+        )
+        .child(Divider::horizontal().build(kit))
+        .child(
+            Progress::new(Some((ram_pct / 100.0).clamp(0.0, 1.0)))
+                .label(format!(
+                    "System RAM ({} / {})",
+                    format_bytes(st.ram_used_bytes),
+                    format_bytes(st.ram_total_bytes)
+                ))
+                .show_value()
+                .build(kit),
+        );
+
+    // GPU Card
+    let gpu_card = if let Some(ref g) = st.gpu {
+        let g_pct = g.usage_pct.unwrap_or(0.0);
+        let g_col = usage_color(pal, g_pct);
+
+        let mut badges = row().gap(space::S2).center_y().child(
+            Badge::new(g.vendor.clone())
+                .variant(BadgeVariant::Accent)
+                .build(kit),
+        );
+        if let Some(tc) = g.temp_c {
+            badges = badges.child(
+                Badge::new(format!("{tc:.0}°C"))
+                    .variant(if tc >= 85.0 {
+                        BadgeVariant::Danger
+                    } else if tc >= 72.0 {
+                        BadgeVariant::Warning
+                    } else {
+                        BadgeVariant::Neutral
+                    })
+                    .build(kit),
+            );
+        }
+        if let Some(pw) = g.power_watts {
+            badges = badges.child(
+                Badge::new(format!("{pw:.0} W"))
+                    .variant(BadgeVariant::Neutral)
+                    .build(kit),
+            );
+        }
+
+        let mut card = col()
+            .key("stats-gpu-card")
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(SPACE_4)
+            .gap(space::S3)
+            .radius(radius::MD)
+            .fill(pal.t.card)
+            .border(pal.hair, pal.t.card_border)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .child(text("GPU Utilization").font(type_::LABEL).color(pal.t.text))
+                            .child(
+                                text(g.name.clone())
+                                    .truncate()
+                                    .font(CAPTION_FONT)
+                                    .color(pal.t.text_secondary),
+                            ),
+                    )
+                    .child(
+                        text(match g.usage_pct {
+                            Some(p) => format!("{p:.1}%"),
+                            None => "N/A".to_string(),
+                        })
+                        .font(KPI_VALUE_FONT)
+                        .color(g_col),
+                    ),
+            )
+            .child(badges)
+            .child(
+                Progress::new(Some((g_pct / 100.0).clamp(0.0, 1.0)))
+                    .label("GPU Engine Busy")
+                    .show_value()
+                    .build(kit),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(space::S1)
+                    .child(
+                        text("Recent GPU History (1s intervals)")
+                            .font(CAPTION_FONT)
+                            .color(pal.t.text_secondary),
+                    )
+                    .child(history_spark_bars(pal, &st.gpu_history, pal.success)),
+            );
+
+        if let (Some(v_used), Some(v_total)) = (g.vram_used_bytes, g.vram_total_bytes) {
+            if v_total > 0 {
+                let v_frac = (v_used as f64 / v_total as f64).clamp(0.0, 1.0) as f32;
+                card = card.child(Divider::horizontal().build(kit)).child(
+                    Progress::new(Some(v_frac))
+                        .label(format!(
+                            "GPU VRAM ({} / {})",
+                            format_bytes(v_used),
+                            format_bytes(v_total)
+                        ))
+                        .show_value()
+                        .build(kit),
+                );
+            }
+        }
+        card
+    } else {
+        col()
+            .key("stats-gpu-card")
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(SPACE_4)
+            .gap(space::S2)
+            .radius(radius::MD)
+            .fill(pal.t.card)
+            .border(pal.hair, pal.t.card_border)
+            .child(text("GPU Utilization").font(type_::LABEL).color(pal.t.text))
+            .child(
+                text("No DRM sysfs (`gpu_busy_percent`) or `nvidia-smi` telemetry sensor detected on this host.")
+                    .w_full()
+                    .wrap()
+                    .font(type_::BODY)
+                    .color(pal.t.text_secondary),
+            )
+    };
+
+    // Active Encoder Target summary card
+    let pipeline_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S2)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text("Active Encoding Hardware Target")
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                )
+                .child(
+                    Badge::new(if s.config.backend.is_gpu() {
+                        "GPU Accelerated"
+                    } else {
+                        "CPU Software"
+                    })
+                    .variant(if s.config.backend.is_gpu() {
+                        BadgeVariant::Success
+                    } else {
+                        BadgeVariant::Accent
+                    })
+                    .build(kit),
+                ),
+        )
+        .child(
+            text(format!(
+                "Backend: {} · Encoder: {} · Container: {} · {} {:.1}",
+                s.config.backend.long_label(),
+                s.config.active_encoder_name(),
+                s.config.container.label(),
+                s.config.quality_metric_label(),
+                s.config.rf
+            ))
+            .font(MONO_FONT)
+            .color(pal.t.text_secondary),
+        );
+
+    let scroll_inner = col()
+        .w_full()
+        .pb(SPACE_5)
+        .gap(space::S3)
+        .child(
+            row()
+                .w_full()
+                .gap(space::S3)
+                .child(cpu_card)
+                .child(gpu_card),
+        )
+        .child(pipeline_card);
+
+    col()
+        .key("stats-tab")
+        .w_full()
+        .h_full()
+        .gap(space::S3)
+        .child(header)
+        .child(
+            scroll_inner
+                .scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0),
         )
 }
 

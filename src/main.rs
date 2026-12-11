@@ -4,6 +4,7 @@
 
 mod media;
 mod state;
+mod stats;
 mod views;
 
 use rune::{App, AppSpec, ColorScheme};
@@ -38,6 +39,10 @@ fn main() {
             ("report", |s| {
                 *s = AppState::demo_state();
                 s.tab = ActiveTab::Report;
+            }),
+            ("stats", |s| {
+                *s = AppState::demo_state();
+                s.tab = ActiveTab::Stats;
             }),
             ("light", |s| {
                 *s = AppState::demo_state();
@@ -191,5 +196,15 @@ mod tests {
         assert_eq!(rt.state.config.backend, crate::media::EncodeBackend::FfmpegNvenc);
         assert!((rt.state.config.rf - 24.0).abs() < 0.01);
         assert!(rt.find("enc-full-preset-segment").is_some());
+        // Clicking System Stats on the bottom bar opens the live CPU/GPU Stats page
+        assert!(rt.find("bottom-status-bar").is_some());
+        let (stx, sty) = rt.find("stats-bar-btn").expect("bottom bar stats button");
+        rt.pointer_down(stx, sty);
+        rt.pointer_up(stx, sty);
+        rt.frame(0.0);
+        assert_eq!(rt.state.tab, ActiveTab::Stats);
+        assert!(rt.find("stats-tab").is_some());
+        assert!(rt.find("stats-cpu-card").is_some());
+        assert!(rt.find("stats-gpu-card").is_some());
     }
 }
