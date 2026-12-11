@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e2230"/>
+      <stop offset="100%" stop-color="#12151f"/>
+    </linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff9ec7"/>
+      <stop offset="100%" stop-color="#f06292"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7cd4ff"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#bg)" stroke="#334155" stroke-width="4"/>
+  <!-- Flowing ribbons -->
+  <path d="M44 176 C 72 140, 108 196, 148 164 C 178 140, 198 158, 214 146" fill="none" stroke="url(#pink)" stroke-width="14" stroke-linecap="round" opacity="0.92"/>
+  <path d="M44 88 C 78 112, 110 62, 152 88 C 180 106, 198 84, 214 96" fill="none" stroke="url(#blue)" stroke-width="14" stroke-linecap="round" opacity="0.92"/>
+  <!-- Center play badge -->
+  <circle cx="128" cy="128" r="52" fill="#181c28" stroke="#e2e8f0" stroke-width="4"/>
+  <polygon points="114,102 158,128 114,154" fill="url(#blue)"/>
+  <!-- Ribbon bow knot accent -->
+  <circle cx="128" cy="70" r="9" fill="url(#pink)" stroke="#ffffff" stroke-width="2.5"/>
+</svg>

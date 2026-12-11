@@ -53,6 +53,15 @@ Licensed under the [MIT License](LICENSE).
 
 ## Quick Start
 
+### Download Prebuilt AppImage (Linux x86_64)
+
+Grab the latest `RibbonMux-vX.Y.Z-x86_64.AppImage` from [GitHub Releases](https://github.com/Reiuiji/ribbonmux/releases):
+
+```bash
+chmod +x RibbonMux-v*-x86_64.AppImage
+./RibbonMux-v*-x86_64.AppImage
+```
+
 ### Clone, Test & Build from Source
 
 ```bash
@@ -65,12 +74,23 @@ cargo test
 # Build optimized release binary
 cargo build --release
 
+# Build a Linux x86_64 AppImage locally (outputs dist/RibbonMux-v<ver>-x86_64.AppImage)
+./packaging/build-appimage.sh
+
 # Run directly
 ./target/release/ribbonmux
 
 # Optional: symlink onto PATH
 ln -sf "$(pwd)/target/release/ribbonmux" "$HOME/.local/bin/ribbonmux"
 ```
+
+### Automated Releases & Auto-Tagging (GitHub Actions)
+
+- **CI (`.github/workflows/ci.yml`):** Runs `cargo test` and `cargo build --release` on every push and pull request to `main`.
+- **Auto-Tag & AppImage Release (`.github/workflows/release.yml`):**
+  - On push to `main`, automatically computes and pushes the next SemVer tag (`v0.1.0` for the initial release, then `BREAKING CHANGE` / `!:` → **major**, `feat:` → **minor**, other commits → **patch**; include `[skip release]` in a commit message to skip tagging).
+  - Builds and verifies `RibbonMux-<tag>-x86_64.AppImage`, a standalone `ribbonmux-<tag>-x86_64-linux.tar.gz`, and `.sha256` checksums, then publishes a GitHub Release with auto-generated release notes.
+  - Also supports manual `workflow_dispatch` bumps (`auto` / `patch` / `minor` / `major` / `custom_tag`) or pushing any manual `v*.*.*` tag.
 
 > **Distrobox / Atomic Linux note:** If your Rust `1.99.1` toolchain and Cargo cache live inside a distrobox container (e.g., Arch on Fedora Atomic / Bazzite), build inside your container:
 > ```bash

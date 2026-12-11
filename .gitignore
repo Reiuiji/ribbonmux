@@ -1,4 +1,8 @@
 /target/
+/dist/
+/*.AppDir/
+*.AppImage
+*.AppImage.sha256
 *.log
 *.hevc_bak
 .hevc_tmp_*

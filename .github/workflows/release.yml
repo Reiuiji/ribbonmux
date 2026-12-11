@@ -1,0 +1,243 @@
+name: Auto-Tag & AppImage Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump mode (ignored if custom_tag is set)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      custom_tag:
+        description: 'Optional explicit tag (e.g. v0.2.0)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  auto-tag:
+    name: Manage Version Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      should_release: ${{ steps.tag.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Compute and push tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUMP: ${{ inputs.bump || 'auto' }}
+          INPUT_CUSTOM_TAG: ${{ inputs.custom_tag || '' }}
+        run: |
+          set -euo pipefail
+
+          # Case 1: Manually pushed tag (e.g. git push origin v0.2.0)
+          if [ "$REF_TYPE" = "tag" ]; then
+            echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "Building release for manually pushed tag: $REF_NAME"
+            exit 0
+          fi
+
+          # Skip automatic release if commit message contains [skip release] or [no release]
+          HEAD_MSG="$(git log -1 --pretty=%B)"
+          if [ "$EVENT_NAME" = "push" ] && echo "$HEAD_MSG" | grep -qiE '\[(skip release|no release)\]'; then
+            echo "Commit requested skip release; skipping auto-tag."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Avoid duplicate tags on the same commit on automatic pushes
+          EXISTING_ON_HEAD="$(git tag --points-at HEAD --list 'v*.*.*' | head -n 1 || true)"
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$EXISTING_ON_HEAD" ]; then
+            echo "HEAD is already tagged with $EXISTING_ON_HEAD; skipping auto-tag."
+            echo "tag=$EXISTING_ON_HEAD" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          LATEST_TAG="$(git tag -l 'v*.*.*' --sort=-v:refname | head -n 1 || true)"
+
+          if [ -n "$INPUT_CUSTOM_TAG" ]; then
+            NEXT_TAG="$INPUT_CUSTOM_TAG"
+            case "$NEXT_TAG" in
+              v*) ;;
+              *) NEXT_TAG="v$NEXT_TAG" ;;
+            esac
+          elif [ -z "$LATEST_TAG" ]; then
+            NEXT_TAG="v${CARGO_VER}"
+          else
+            # Strip leading 'v' and parse X.Y.Z
+            VER="${LATEST_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+            MAJOR="${MAJOR:-0}"
+            MINOR="${MINOR:-0}"
+            PATCH="${PATCH:-0}"
+
+            BUMP="$INPUT_BUMP"
+            if [ "$BUMP" = "auto" ]; then
+              COMMITS="$(git log "${LATEST_TAG}..HEAD" --pretty=%B)"
+              if echo "$COMMITS" | grep -qE '(BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)'; then
+                BUMP="major"
+              elif echo "$COMMITS" | grep -qE '^feat(\([^)]+\))?:'; then
+                BUMP="minor"
+              else
+                BUMP="patch"
+              fi
+            fi
+
+            case "$BUMP" in
+              major)
+                MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+              minor)
+                MINOR=$((MINOR + 1)); PATCH=0 ;;
+              patch)
+                PATCH=$((PATCH + 1)) ;;
+              *)
+                echo "Unknown bump type: $BUMP" >&2
+                exit 1 ;;
+            esac
+            NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+
+          if git rev-parse -q --verify "refs/tags/$NEXT_TAG" >/dev/null; then
+            echo "Tag $NEXT_TAG already exists; skipping."
+            echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT_TAG" -m "Release $NEXT_TAG"
+          git push origin "refs/tags/$NEXT_TAG"
+
+          echo "Created and pushed tag: $NEXT_TAG"
+          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+
+  build-appimage:
+    name: Build Linux AppImage (${{ needs.auto-tag.outputs.tag }})
+    needs: auto-tag
+    if: needs.auto-tag.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.auto-tag.outputs.tag }}
+
+      - name: Install build, packaging, and media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            libxkbcommon-dev \
+            libwayland-dev \
+            desktop-file-utils \
+            librsvg2-bin \
+            file \
+            curl \
+            ffmpeg
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ribbonmux-linux
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package AppImage
+        run: |
+          chmod +x packaging/build-appimage.sh
+          ./packaging/build-appimage.sh "${{ needs.auto-tag.outputs.tag }}"
+
+      - name: Package standalone tarball
+        env:
+          TAG: ${{ needs.auto-tag.outputs.tag }}
+        run: |
+          mkdir -p dist
+          TAR_NAME="ribbonmux-${TAG}-x86_64-linux.tar.gz"
+          tar -czf "dist/${TAR_NAME}" -C target/release ribbonmux -C "$GITHUB_WORKSPACE" LICENSE README.md
+          (cd dist && sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256")
+          ls -lh dist/
+
+      - name: Verify AppImage integrity
+        env:
+          TAG: ${{ needs.auto-tag.outputs.tag }}
+        run: |
+          SAFE_VER="${TAG#v}"
+          APPIMAGE="dist/RibbonMux-v${SAFE_VER}-x86_64.AppImage"
+          (cd dist && sha256sum -c "$(basename "$APPIMAGE").sha256")
+          "$APPIMAGE" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          test -x squashfs-root/usr/bin/ribbonmux
+          rm -rf squashfs-root
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ribbonmux-release-assets
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.auto-tag.outputs.tag }})
+    needs: [auto-tag, build-appimage]
+    if: needs.auto-tag.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.auto-tag.outputs.tag }}
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ribbonmux-release-assets
+          path: dist
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.auto-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "RibbonMux $TAG" \
+              --generate-notes
+          fi

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RibbonMux
+GenericName=Video Converter
+Comment=Verified H.264, HEVC, and AV1 video converter with HandBrake and FFmpeg (CPU & VAAPI GPU)
+Exec=ribbonmux %F
+Icon=ribbonmux
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupNotify=true
+StartupWMClass=dev.reiuiji.ribbonmux
+MimeType=inode/directory;video/x-matroska;video/mp4;video/quicktime;video/x-msvideo;video/webm;
