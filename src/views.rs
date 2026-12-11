@@ -1,0 +1,2261 @@
+//! Declarative Rune + `rune-kit` UI views for HEVC Migrator (sidebar configuration,
+//! KPI summary cards, queue list, before/after savings report, logs, and delete confirmation modal).
+
+use rune::tok::{self, radius, space, type_};
+use rune::{
+    Color, ColorScheme, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row,
+    spacer, text,
+};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, CalloutVariant, Checkbox, ControlSize,
+    Divider, Kit, Progress, SegmentedControl, Slider, Switch, TextInput,
+};
+
+use crate::media::{
+    AudioMode, BitDepth, ContainerFormat, EncodeBackend, EncoderPreset, OriginalPolicy,
+    SubtitleMode, TargetCodec, VerifyMode, build_encode_preview, format_bytes, format_bytes_signed,
+    format_duration,
+};
+use crate::state::{ActiveJob, ActiveTab, AppState, ItemStatus, MediaItem};
+
+const SPACE_4: f32 = 16.0;
+const SPACE_5: f32 = 20.0;
+const CAPTION_FONT: TextStyle = TextStyle::new(11.5, 400.0);
+const MONO_FONT: TextStyle = TextStyle::new(12.0, 400.0).mono();
+const KPI_VALUE_FONT: TextStyle = TextStyle::new(22.0, 600.0);
+
+#[derive(Clone, Copy)]
+struct Palette {
+    t: tok::Theme,
+    accent: Color,
+    success: Color,
+    warning: Color,
+    danger: Color,
+    hair: f32,
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = match s.appearance {
+        ColorScheme::System => cx.system_dark(),
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+    };
+    let t = tok::theme(dark);
+    let accent = if dark {
+        Color::p3(0.32, 0.56, 0.98)
+    } else {
+        Color::p3(0.15, 0.42, 0.88)
+    };
+    let mut kit = Kit::neutral(dark);
+    kit.c.bg_accent = accent;
+    kit.c.border_focus = accent;
+
+    let pal = Palette {
+        t,
+        accent,
+        success: kit.c.success.fg,
+        warning: kit.c.warning.fg,
+        danger: kit.c.danger.fg,
+        hair: 1.0 / cx.env().scale.max(1.0),
+    };
+
+    let body = row()
+        .key("root-split")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(sidebar(s, &kit, pal))
+        .child(detail_pane(s, &kit, pal));
+
+    let mut root = el()
+        .key("root-stack")
+        .w_full()
+        .h_full()
+        .child(body)
+        .on_drop_hover(|s: &mut AppState, over, _| s.drop_hover = over)
+        .on_drop_files(|s: &mut AppState, paths, _| {
+            s.drop_hover = false;
+            if let Some(first) = paths.first() {
+                s.set_target_dir(first.clone());
+                s.start_analyze();
+            }
+        });
+
+    if s.confirm_delete_modal {
+        root = root.child(confirm_delete_modal(s, &kit, pal));
+    }
+
+    root
+}
+
+fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let backend = s.config.backend;
+    let backend_ready = s.tools.supports_backend(backend);
+    let target_codec = s.config.target_codec;
+    let status_badge_text = match (backend, backend_ready) {
+        (EncodeBackend::FfmpegVaapi, true) => "GPU Ready",
+        (EncodeBackend::FfmpegVaapi, false) => "No VAAPI",
+        (EncodeBackend::FfmpegCpu, true) => "FFmpeg OK",
+        (EncodeBackend::FfmpegCpu, false) => "No FFmpeg",
+        (EncodeBackend::HandBrakeCpu, true) => "HB Ready",
+        (EncodeBackend::HandBrakeCpu, false) => "No HB",
+    };
+    let header = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text("RibbonMux").font(type_::TITLE).color(pal.t.text))
+                        .child(
+                            text(format!(
+                                "{} · {}",
+                                s.config.encoder_detail(),
+                                s.config.container.label()
+                            ))
+                            .font(CAPTION_FONT)
+                            .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    Badge::new(status_badge_text)
+                        .variant(if backend_ready {
+                            BadgeVariant::Success
+                        } else {
+                            BadgeVariant::Danger
+                        })
+                        .build(kit),
+                ),
+        )
+        .child(Divider::horizontal().build(kit));
+
+    let busy = s.is_busy();
+
+    // Target directory controls
+    let dir_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(text("Media Directory").font(type_::LABEL).color(pal.t.text))
+        .child(
+            TextInput::new(&s.target_input)
+                .placeholder("/path/to/media or smb://...")
+                .width(None)
+                .on_edit(|s: &mut AppState| &mut s.target_input)
+                .build(kit)
+                .key("target-dir-input"),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(space::S2)
+                .child(
+                    Button::new("Browse...")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .disabled(busy)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            let options = FileDialogOptions {
+                                title: "Select Media Directory to Analyze".into(),
+                                directory: s.resolved_root.clone(),
+                                ..Default::default()
+                            };
+                            tx.open_folder(options, |s: &mut AppState, result, _| match result {
+                                Ok(Some(folder)) => {
+                                    s.set_target_dir(folder);
+                                    s.start_analyze();
+                                }
+                                Ok(None) => {}
+                                Err(e) => s.set_banner(true, format!("Folder dialog error: {e}")),
+                            });
+                        })
+                        .build(kit)
+                        .grow(1.0)
+                        .key("browse-dir-btn"),
+                )
+                .child(
+                    Button::new(if busy { "Working..." } else { "Analyze" })
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .disabled(busy)
+                        .on_press(|s: &mut AppState| s.start_analyze())
+                        .build(kit)
+                        .grow(1.0)
+                        .key("analyze-btn"),
+                ),
+        );
+
+    // Encoder Backend (HandBrake CPU, FFmpeg CPU, FFmpeg GPU VAAPI)
+    let backend_idx = match backend {
+        EncodeBackend::HandBrakeCpu => 0,
+        EncodeBackend::FfmpegCpu => 1,
+        EncodeBackend::FfmpegVaapi => 2,
+    };
+    let backend_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Encoder Engine").font(type_::LABEL).color(pal.t.text))
+                .child(
+                    text(if backend.is_gpu() {
+                        s.tools.gpu_label()
+                    } else {
+                        backend.long_label().to_string()
+                    })
+                    .truncate()
+                    .font(CAPTION_FONT)
+                    .color(if backend.is_gpu() {
+                        pal.success
+                    } else {
+                        pal.accent
+                    }),
+                ),
+        )
+        .child(
+            SegmentedControl::new(
+                &[
+                    EncodeBackend::HandBrakeCpu.label(),
+                    EncodeBackend::FfmpegCpu.label(),
+                    EncodeBackend::FfmpegVaapi.label(),
+                ],
+                Some(backend_idx),
+            )
+            .width(None)
+            .on_pick(|s: &mut AppState, idx, _| {
+                s.set_backend(match idx {
+                    1 => EncodeBackend::FfmpegCpu,
+                    2 => EncodeBackend::FfmpegVaapi,
+                    _ => EncodeBackend::HandBrakeCpu,
+                });
+            })
+            .build(kit)
+            .key("backend-segment"),
+        );
+
+    // Encoding codec / medium (H.264, HEVC, AV1)
+    let codec_idx = match target_codec {
+        TargetCodec::H264 => 0,
+        TargetCodec::Hevc => 1,
+        TargetCodec::Av1 => 2,
+    };
+    let codec_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Encoding Medium").font(type_::LABEL).color(pal.t.text))
+                .child(
+                    text(s.config.encoder_detail())
+                        .font(CAPTION_FONT)
+                        .color(pal.accent),
+                ),
+        )
+        .child(
+            SegmentedControl::new(&["H.264", "HEVC", "AV1"], Some(codec_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    s.set_target_codec(match idx {
+                        0 => TargetCodec::H264,
+                        2 => TargetCodec::Av1,
+                        _ => TargetCodec::Hevc,
+                    });
+                })
+                .build(kit)
+                .key("codec-segment"),
+        )
+        .child(
+            text(match (backend, target_codec) {
+                (EncodeBackend::FfmpegVaapi, TargetCodec::H264) => {
+                    "RX GPU VAAPI H.264 (8-bit nv12) — ultra-fast hardware encode."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc) => {
+                    "RX GPU VAAPI HEVC (10-bit Main10 p010) — blazing fast hardware encode."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => {
+                    "RX GPU VAAPI AV1 (10-bit p010) — ultra-fast hardware AV1 compression."
+                }
+                (_, TargetCodec::H264) => "Universal playback compatibility (x264 8-bit).",
+                (_, TargetCodec::Hevc) => "Strong compression & wide modern support (x265 10-bit).",
+                (_, TargetCodec::Av1) => "Maximum space savings & HDR support (SVT-AV1 10-bit).",
+            })
+            .w_full()
+            .wrap()
+            .font(CAPTION_FONT)
+            .color(pal.t.text_secondary),
+        );
+
+    // Original file policy (Keep vs Delete)
+    let policy_idx = match s.config.original_policy {
+        OriginalPolicy::KeepOriginal => 0,
+        OriginalPolicy::DeleteAfterVerify => 1,
+    };
+    let mut policy_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(text("Original File Handling").font(type_::LABEL).color(pal.t.text))
+        .child(
+            SegmentedControl::new(&["Keep Old", "Delete Verified"], Some(policy_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    s.set_original_policy(if idx == 1 {
+                        OriginalPolicy::DeleteAfterVerify
+                    } else {
+                        OriginalPolicy::KeepOriginal
+                    });
+                })
+                .build(kit)
+                .key("policy-segment"),
+        );
+
+    if s.config.original_policy == OriginalPolicy::DeleteAfterVerify {
+        policy_section = policy_section.child(
+            text("Deletes original only after verification passes & copy size matches.")
+                .w_full()
+                .wrap()
+                .font(CAPTION_FONT)
+                .color(pal.warning),
+        );
+    } else {
+        policy_section = policy_section.child(
+            text("Keeps original intact (.hevc_bak for same-name .mkv files).")
+                .w_full()
+                .wrap()
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        );
+    }
+
+    // Verification mode
+    let verify_idx = match s.config.verify_mode {
+        VerifyMode::StandardProbe => 0,
+        VerifyMode::DeepDecode => 1,
+    };
+    let verify_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(text("Post-Encode Verification").font(type_::LABEL).color(pal.t.text))
+        .child(
+            SegmentedControl::new(&["ffprobe", "Deep Decode"], Some(verify_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    s.set_verify_mode(if idx == 1 {
+                        VerifyMode::DeepDecode
+                    } else {
+                        VerifyMode::StandardProbe
+                    });
+                })
+                .build(kit)
+                .key("verify-segment"),
+        )
+        .child(
+            text(match s.config.verify_mode {
+                VerifyMode::StandardProbe => format!(
+                    "Checks {} stream, duration match, and audio tracks.",
+                    target_codec.label()
+                ),
+                VerifyMode::DeepDecode => {
+                    "Runs ffprobe + ffmpeg frame decode check before any delete.".to_string()
+                }
+            })
+            .w_full()
+            .wrap()
+            .font(CAPTION_FONT)
+            .color(pal.t.text_secondary),
+        );
+
+    // Quality (adapts scale for HandBrake RF, FFmpeg CRF, VAAPI QP, and VAAPI AV1 GQ)
+    let q_metric = s.config.quality_metric_label();
+    let rf_choices = s.config.quality_choices();
+    let rf_labels: Vec<String> = rf_choices.iter().map(|v| format!("{v:.0}")).collect();
+    let rf_idx = rf_choices
+        .iter()
+        .position(|&v| (v - s.config.rf).abs() < 0.5);
+    let quality_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(format!("Quality ({q_metric} {:.0})", s.config.rf))
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                )
+                .child(
+                    text("lower = sharper")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            SegmentedControl::new(&rf_labels, rf_idx)
+                .width(None)
+                .on_pick(move |s: &mut AppState, idx, _| {
+                    let choices = s.config.quality_choices();
+                    if let Some(&q) = choices.get(idx) {
+                        s.set_rf(q);
+                    }
+                })
+                .build(kit)
+                .key("rf-segment"),
+        );
+
+    // Preset (quick 3-way in sidebar; full 6-way granularity in Encoding tab)
+    let preset_idx = match s.config.preset {
+        EncoderPreset::VeryFast | EncoderPreset::Faster | EncoderPreset::Fast => 0,
+        EncoderPreset::Medium => 1,
+        EncoderPreset::Slow | EncoderPreset::Slower => 2,
+    };
+    let preset_labels = target_codec.quick_preset_labels();
+    let preset_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(format!("{} Preset", target_codec.label()))
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                )
+                .child(
+                    text(target_codec.preset_cli_value(s.config.preset))
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            SegmentedControl::new(&preset_labels, Some(preset_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    s.set_preset(match idx {
+                        0 => EncoderPreset::Fast,
+                        2 => EncoderPreset::Slow,
+                        _ => EncoderPreset::Medium,
+                    });
+                })
+                .build(kit)
+                .key("preset-segment"),
+        );
+
+    // Minimum savings threshold
+    let min_sav_choices: &[f32] = &[0.0, 5.0, 10.0, 20.0];
+    let min_sav_idx = min_sav_choices
+        .iter()
+        .position(|&v| (v - s.config.min_savings_pct).abs() < 0.5)
+        .unwrap_or(2);
+    let savings_guard_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Min Savings Guard").font(type_::LABEL).color(pal.t.text))
+                .child(
+                    text("keep orig below")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            SegmentedControl::new(&["0%", "5%", "10%", "20%"], Some(min_sav_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    let pct = match idx {
+                        0 => 0.0,
+                        1 => 5.0,
+                        3 => 20.0,
+                        _ => 10.0,
+                    };
+                    s.set_min_savings(pct);
+                })
+                .build(kit)
+                .key("min-savings-segment"),
+        );
+
+    // Switches
+    let toggles_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Auto-Crop Black Bars").font(type_::BODY).color(pal.t.text))
+                .child(
+                    Switch::new(s.config.auto_crop)
+                        .label("Auto-Crop")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_auto_crop())
+                        .build(kit)
+                        .key("autocrop-switch"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(format!("Include Already {}", target_codec.label()))
+                        .font(type_::BODY)
+                        .color(pal.t.text),
+                )
+                .child(
+                    Switch::new(s.config.force_reencode)
+                        .label("Force Re-encode")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_force_reencode())
+                        .build(kit)
+                        .key("force-switch"),
+                ),
+        );
+
+    let mut scroll_body = col()
+        .w_full()
+        .gap(SPACE_4)
+        .child(dir_section)
+        .child(Divider::horizontal().build(kit))
+        .child(backend_section)
+        .child(codec_section)
+        .child(Divider::horizontal().build(kit))
+        .child(policy_section)
+        .child(verify_section)
+        .child(Divider::horizontal().build(kit))
+        .child(quality_section);
+    if !backend.is_gpu() {
+        scroll_body = scroll_body.child(preset_section);
+    }
+    scroll_body = scroll_body
+        .child(savings_guard_section)
+        .child(Divider::horizontal().build(kit))
+        .child(toggles_section);
+
+    let scheme_idx = match s.appearance {
+        ColorScheme::System => 0,
+        ColorScheme::Light => 1,
+        ColorScheme::Dark => 2,
+    };
+    let footer = col()
+        .w_full()
+        .gap(space::S2)
+        .child(Divider::horizontal().build(kit))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Theme").font(CAPTION_FONT).color(pal.t.text_secondary))
+                .child(
+                    SegmentedControl::new(&["Auto", "Light", "Dark"], Some(scheme_idx))
+                        .fit()
+                        .on_pick(|s: &mut AppState, idx, tx| {
+                            s.appearance = match idx {
+                                1 => ColorScheme::Light,
+                                2 => ColorScheme::Dark,
+                                _ => ColorScheme::System,
+                            };
+                            tx.set_color_scheme(s.appearance);
+                        })
+                        .build(kit),
+                ),
+        );
+
+    col()
+        .key("sidebar")
+        .w(316.0)
+        .h_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(header)
+        .child(scroll_body.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0))
+        .child(footer)
+}
+
+fn detail_pane(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let sum = s.session_summary();
+    let sel_count = s.selected_convertible_count();
+    let sel_bytes = s.selected_convertible_bytes();
+
+    let (before_label, before_val, after_val, saved_val, saved_sub) = if sum.converted_count > 0 {
+        (
+            "Before (Converted)",
+            format_bytes(sum.before_bytes),
+            format_bytes(sum.after_bytes),
+            format_bytes_signed(sum.saved_bytes),
+            format!("-{:.1}% smaller", sum.savings_pct),
+        )
+    } else {
+        let est_low = (sel_bytes as f64 * 0.35) as u64;
+        let est_high = (sel_bytes as f64 * 0.55) as u64;
+        (
+            "Queued Size",
+            format_bytes(sel_bytes),
+            "—".to_string(),
+            if sel_bytes > 0 {
+                format!("~{}–{}", format_bytes(est_low), format_bytes(est_high))
+            } else {
+                "0 B".to_string()
+            },
+            if sel_bytes > 0 {
+                "estimated 35–55%".to_string()
+            } else {
+                "analyze a folder".to_string()
+            },
+        )
+    };
+
+    let target_codec = s.config.target_codec;
+    let after_title = format!("After ({})", target_codec.label());
+    let after_sub = format!("verified {}", s.config.encoder_detail());
+
+    let kpi_row = row()
+        .key("kpi-row")
+        .w_full()
+        .gap(space::S3)
+        .child(kpi_card(pal, before_label, &before_val, "original bytes", pal.t.text))
+        .child(kpi_card(pal, &after_title, &after_val, &after_sub, pal.t.text))
+        .child(kpi_card(pal, "Space Saved", &saved_val, &saved_sub, pal.success))
+        .child(kpi_card(
+            pal,
+            "Progress",
+            &format!("{} done", sum.converted_count),
+            &format!(
+                "{} queued · {} kept · {} err",
+                sel_count, sum.kept_count, sum.failed_count
+            ),
+            pal.t.text,
+        ));
+
+    let tab_idx = match s.tab {
+        ActiveTab::Queue => 0,
+        ActiveTab::Encoding => 1,
+        ActiveTab::Report => 2,
+        ActiveTab::Logs => 3,
+    };
+
+    let tabs = SegmentedControl::new(
+        &["Queue", "Encoding Options", "Savings Report", "Logs"],
+        Some(tab_idx),
+    )
+    .fit()
+    .as_tabs()
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.tab = match idx {
+            1 => ActiveTab::Encoding,
+            2 => ActiveTab::Report,
+            3 => ActiveTab::Logs,
+            _ => ActiveTab::Queue,
+        };
+    })
+    .build(kit)
+    .key("main-tabs");
+
+    let start_label = if s.config.original_policy == OriginalPolicy::DeleteAfterVerify {
+        format!("Convert & Verify ({sel_count}) · Delete Old")
+    } else {
+        format!("Convert & Verify ({sel_count})")
+    };
+
+    let action_btn = if s.is_busy() {
+        Button::new("Stop")
+            .variant(ButtonVariant::Danger)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut AppState| s.request_stop())
+            .build(kit)
+            .key("stop-btn")
+    } else {
+        Button::new(start_label)
+            .variant(if s.config.original_policy == OriginalPolicy::DeleteAfterVerify {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Contrast
+            })
+            .control_size(ControlSize::Regular)
+            .disabled(sel_count == 0 || !s.tools.supports_backend(s.config.backend))
+            .on_press(|s: &mut AppState| s.request_start_conversion())
+            .build(kit)
+            .key("start-convert-btn")
+    };
+
+    let mut content = col()
+        .key("detail-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .padding(SPACE_5)
+        .gap(SPACE_4)
+        .child(kpi_row);
+
+    if let Some(ref job) = s.active_job {
+        content = content.child(active_job_card(job, kit, pal));
+    }
+
+    if let Some((is_err, ref msg)) = s.status_banner {
+        content = content.child(
+            Callout::new()
+                .variant(if is_err {
+                    CalloutVariant::Danger
+                } else {
+                    CalloutVariant::Info
+                })
+                .description(msg.clone())
+                .build(kit)
+                .key("status-banner"),
+        );
+    }
+
+    if s.drop_hover {
+        content = content.child(
+            Callout::new()
+                .variant(CalloutVariant::Info)
+                .title("Drop Folder to Analyze")
+                .description("Release to scan all video files inside the dropped folder.")
+                .build(kit),
+        );
+    }
+
+    content = content.child(
+        row()
+            .w_full()
+            .justify_between()
+            .center_y()
+            .gap(space::S2)
+            .child(tabs)
+            .child(action_btn),
+    );
+
+    let tab_body = match s.tab {
+        ActiveTab::Queue => queue_tab(s, kit, pal),
+        ActiveTab::Encoding => encoding_tab(s, kit, pal),
+        ActiveTab::Report => report_tab(s, kit, pal),
+        ActiveTab::Logs => logs_tab(s, kit, pal),
+    };
+
+    content.child(tab_body.grow(1.0).min_h(0.0))
+}
+
+fn kpi_card(pal: Palette, title: &str, value: &str, subtitle: &str, val_color: Color) -> El {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(space::S3)
+        .gap(4.0)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(text(title.to_string()).font(CAPTION_FONT).color(pal.t.text_secondary))
+        .child(text(value.to_string()).truncate().font(KPI_VALUE_FONT).color(val_color))
+        .child(
+            text(subtitle.to_string())
+                .truncate()
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        )
+}
+
+fn active_job_card(job: &ActiveJob, kit: &Kit, pal: Palette) -> El {
+    let overall = if job.total_count > 0 {
+        let base = job.done_count as f32 + (job.file_pct / 100.0).clamp(0.0, 1.0);
+        Some((base / job.total_count as f32).clamp(0.0, 1.0))
+    } else {
+        None
+    };
+
+    col()
+        .key("active-job-card")
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S2)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.accent.alpha(0.6))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .gap(space::S2)
+                .child(
+                    row()
+                        .gap(space::S2)
+                        .center_y()
+                        .child(
+                            Badge::new(job.phase_label.clone())
+                                .variant(BadgeVariant::Accent)
+                                .build(kit),
+                        )
+                        .child(
+                            text(job.current_file.clone())
+                                .truncate()
+                                .font(type_::LABEL)
+                                .color(pal.t.text),
+                        ),
+                )
+                .child(
+                    text(job.detail.clone())
+                        .font(MONO_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            Progress::new(Some((job.file_pct / 100.0).clamp(0.0, 1.0)))
+                .label("Current File")
+                .show_value()
+                .build(kit),
+        )
+        .child(
+            Progress::new(overall)
+                .label(format!(
+                    "Overall Batch ({}/{})",
+                    job.done_count, job.total_count
+                ))
+                .show_value()
+                .build(kit),
+        )
+}
+
+fn queue_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let mut root = col().key("queue-tab").w_full().h_full().gap(space::S3);
+
+    if s.items.is_empty() {
+        return root.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .center()
+                .padding(space::S6)
+                .gap(space::S3)
+                .radius(radius::LG)
+                .fill(pal.t.card)
+                .border(pal.hair, pal.t.card_border)
+                .child(
+                    text("No Media Analyzed Yet")
+                        .font(type_::TITLE)
+                        .color(pal.t.text),
+                )
+                .child(
+                    text("Pick a folder in the sidebar (or drag and drop a folder here) and click Analyze. We'll inspect codecs via ffprobe, skip files already in HEVC/AV1/VP9, and verify every encode before touching originals.")
+                        .w(460.0)
+                        .wrap()
+                        .font(type_::BODY)
+                        .color(pal.t.text_secondary),
+                ),
+        );
+    }
+
+    // Codec summary pills + selection controls
+    let target_codec = s.config.target_codec;
+    let breakdown = s.codec_breakdown();
+    let mut codec_row = row().gap(space::S2).center_y();
+    for (codec, count, bytes) in breakdown.into_iter().take(6) {
+        let variant = if target_codec.should_skip_codec(&codec) {
+            BadgeVariant::Success
+        } else {
+            BadgeVariant::Neutral
+        };
+        codec_row = codec_row.child(
+            Badge::new(format!("{codec}: {count} ({})", format_bytes(bytes)))
+                .variant(variant)
+                .build(kit),
+        );
+    }
+
+    let toolbar = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S2)
+        .child(codec_row)
+        .child(
+            row()
+                .gap(space::S2)
+                .child(
+                    Button::new("Select Convertible")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(s.is_busy())
+                        .on_press(|s: &mut AppState| s.select_all_convertible())
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Clear Selection")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(s.is_busy())
+                        .on_press(|s: &mut AppState| s.select_none())
+                        .build(kit),
+                ),
+        );
+
+    let mut list = col().key("media-list").w_full().gap(space::S1);
+    for (idx, item) in s.items.iter().enumerate() {
+        list = list.child(media_row(
+            idx,
+            item,
+            target_codec,
+            s.config.force_reencode,
+            s.is_busy(),
+            kit,
+            pal,
+        ));
+    }
+
+    root = root
+        .child(toolbar)
+        .child(
+            list.scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0),
+        );
+    root
+}
+
+fn media_row(
+    idx: usize,
+    item: &MediaItem,
+    target_codec: TargetCodec,
+    force_reencode: bool,
+    busy: bool,
+    kit: &Kit,
+    pal: Palette,
+) -> El {
+    let queueable = item.status.is_queueable(force_reencode);
+
+    let mut cb = Checkbox::new(item.selected && queueable)
+        .label(format!("Select {}", item.rel_path))
+        .hide_label();
+    if queueable && !busy {
+        cb = cb.on_toggle(move |s: &mut AppState| s.toggle_item(idx));
+    } else {
+        cb = cb.disabled(true);
+    }
+
+    let meta_line = match &item.probe {
+        Some(p) => format!(
+            "{} · {}x{} · {} · {} · {} audio · {} sub",
+            p.video_codec,
+            p.width,
+            p.height,
+            format_bytes(p.size_bytes),
+            format_duration(p.duration_secs),
+            p.audio_streams,
+            p.subtitle_streams
+        ),
+        None => "ffprobe failed".to_string(),
+    };
+
+    let status_el = match &item.status {
+        ItemStatus::Convertible => Badge::new("Convertible").variant(BadgeVariant::Accent).build(kit),
+        ItemStatus::AlreadyEfficient => Badge::new(format!("Already {}", target_codec.label()))
+            .variant(BadgeVariant::Success)
+            .build(kit),
+        ItemStatus::TooSmall => Badge::new("Small (<min)").variant(BadgeVariant::Subtle).build(kit),
+        ItemStatus::ProbeError(_) => Badge::new("Probe Error").variant(BadgeVariant::Danger).build(kit),
+        ItemStatus::Staging => Badge::new("Staging...").variant(BadgeVariant::Accent).build(kit),
+        ItemStatus::Encoding { detail, .. } => {
+            Badge::new(detail.clone()).variant(BadgeVariant::Accent).build(kit)
+        }
+        ItemStatus::Verifying => Badge::new("Verifying...").variant(BadgeVariant::Warning).build(kit),
+        ItemStatus::Finalizing => Badge::new("Finalizing...").variant(BadgeVariant::Warning).build(kit),
+        ItemStatus::Converted {
+            saved_bytes,
+            savings_pct_tenths,
+            original_deleted,
+            ..
+        } => {
+            let pct = *savings_pct_tenths as f32 / 10.0;
+            row()
+                .gap(space::S1)
+                .center_y()
+                .child(
+                    Badge::new(format!(
+                        "Verified ✓ -{} ({:.1}%)",
+                        format_bytes_signed(*saved_bytes),
+                        pct
+                    ))
+                    .variant(BadgeVariant::Success)
+                    .build(kit),
+                )
+                .child(
+                    Badge::new(if *original_deleted {
+                        "Orig Deleted"
+                    } else {
+                        "Orig Kept"
+                    })
+                    .variant(if *original_deleted {
+                        BadgeVariant::Warning
+                    } else {
+                        BadgeVariant::Subtle
+                    })
+                    .build(kit),
+                )
+        }
+        ItemStatus::KeptOriginal { .. } => {
+            Badge::new("Kept Orig").variant(BadgeVariant::Warning).build(kit)
+        }
+        ItemStatus::Failed { .. } => Badge::new("Failed").variant(BadgeVariant::Danger).build(kit),
+    };
+
+    let mut info_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(item.rel_path.clone())
+                .truncate()
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(
+            text(meta_line)
+                .truncate()
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        );
+
+    match &item.status {
+        ItemStatus::Failed { reason }
+        | ItemStatus::KeptOriginal { reason }
+        | ItemStatus::ProbeError(reason) => {
+            info_col = info_col.child(
+                text(reason.clone())
+                    .w_full()
+                    .wrap()
+                    .font(CAPTION_FONT)
+                    .color(pal.danger),
+            );
+        }
+        ItemStatus::Converted { verify_summary, .. } => {
+            info_col = info_col.child(
+                text(format!("Verified: {verify_summary}"))
+                    .truncate()
+                    .font(CAPTION_FONT)
+                    .color(pal.success),
+            );
+        }
+        _ => {}
+    }
+
+    row()
+        .key(format!("media-row-{idx}"))
+        .w_full()
+        .px(space::S3)
+        .py(space::S2)
+        .gap(space::S3)
+        .center_y()
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(cb.build(kit))
+        .child(info_col)
+        .child(status_el)
+}
+
+fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let codec = s.config.target_codec;
+    let backend = s.config.backend;
+    let busy = s.is_busy();
+    let cfg = s.effective_config();
+    let q_metric = cfg.quality_metric_label();
+
+    let header = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S2)
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    text(format!(
+                        "{} · {} Configuration",
+                        backend.long_label(),
+                        codec.label()
+                    ))
+                    .font(type_::LABEL)
+                    .color(pal.t.text),
+                )
+                .child(
+                    text(format!(
+                        "Active encoder: {} · Container: {} · {} {:.1} · Preset {}",
+                        cfg.active_encoder_name(),
+                        cfg.container.label(),
+                        q_metric,
+                        cfg.rf,
+                        cfg.preset_summary()
+                    ))
+                    .font(CAPTION_FONT)
+                    .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            Button::new("Reset Defaults")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(busy)
+                .on_press(|s: &mut AppState| s.reset_codec_defaults())
+                .build(kit)
+                .key("reset-codec-defaults-btn"),
+        );
+
+    // Card 1: Backend, Codec, Bit Depth & Container
+    let backend_idx = match backend {
+        EncodeBackend::HandBrakeCpu => 0,
+        EncodeBackend::FfmpegCpu => 1,
+        EncodeBackend::FfmpegVaapi => 2,
+    };
+    let codec_idx = match codec {
+        TargetCodec::H264 => 0,
+        TargetCodec::Hevc => 1,
+        TargetCodec::Av1 => 2,
+    };
+    let eff_depth = cfg.effective_bit_depth();
+    let depth_idx = match eff_depth {
+        BitDepth::Bit8 => 0,
+        BitDepth::Bit10 => 1,
+    };
+    let container_idx = match cfg.container {
+        ContainerFormat::Mkv => 0,
+        ContainerFormat::Mp4 => 1,
+    };
+
+    let format_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text("Engine, Codec, Bit Depth & Container")
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                )
+                .child(
+                    Badge::new(if s.tools.vaapi_device.is_some() {
+                        format!("GPU: {}", s.tools.gpu_label())
+                    } else {
+                        "CPU Only".to_string()
+                    })
+                    .variant(if s.tools.vaapi_device.is_some() {
+                        BadgeVariant::Success
+                    } else {
+                        BadgeVariant::Subtle
+                    })
+                    .build(kit),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Encoder Backend")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    SegmentedControl::new(
+                        &[
+                            EncodeBackend::HandBrakeCpu.long_label(),
+                            EncodeBackend::FfmpegCpu.long_label(),
+                            EncodeBackend::FfmpegVaapi.long_label(),
+                        ],
+                        Some(backend_idx),
+                    )
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        s.set_backend(match idx {
+                            1 => EncodeBackend::FfmpegCpu,
+                            2 => EncodeBackend::FfmpegVaapi,
+                            _ => EncodeBackend::HandBrakeCpu,
+                        });
+                    })
+                    .build(kit)
+                    .key("enc-backend-segment"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(SPACE_4)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Encoding Medium")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(&["H.264", "HEVC", "AV1"], Some(codec_idx))
+                                .width(None)
+                                .on_pick(|s: &mut AppState, idx, _| {
+                                    s.set_target_codec(match idx {
+                                        0 => TargetCodec::H264,
+                                        2 => TargetCodec::Av1,
+                                        _ => TargetCodec::Hevc,
+                                    });
+                                })
+                                .build(kit)
+                                .key("enc-codec-segment"),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Bit Depth")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                &[BitDepth::Bit8.label(), BitDepth::Bit10.label()],
+                                Some(depth_idx),
+                            )
+                            .width(None)
+                            .on_pick(|s: &mut AppState, idx, _| {
+                                s.set_bit_depth(if idx == 0 {
+                                    BitDepth::Bit8
+                                } else {
+                                    BitDepth::Bit10
+                                });
+                            })
+                            .build(kit)
+                            .key("enc-bitdepth-segment"),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Container")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(&["MKV", "MP4 Faststart"], Some(container_idx))
+                                .width(None)
+                                .on_pick(|s: &mut AppState, idx, _| {
+                                    s.set_container(if idx == 1 {
+                                        ContainerFormat::Mp4
+                                    } else {
+                                        ContainerFormat::Mkv
+                                    });
+                                })
+                                .build(kit)
+                                .key("enc-container-segment"),
+                        ),
+                ),
+        )
+        .child(
+            text(match (backend, codec, eff_depth) {
+                (EncodeBackend::FfmpegVaapi, TargetCodec::H264, _) => {
+                    "VAAPI GPU h264_vaapi (nv12 8-bit): hardware-accelerated H.264 on your RX 9070 XT."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc, BitDepth::Bit10) => {
+                    "VAAPI GPU hevc_vaapi (p010 10-bit Main10 + B-frames): 5-15x faster than CPU with 10-bit precision."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc, BitDepth::Bit8) => {
+                    "VAAPI GPU hevc_vaapi (nv12 8-bit Main + B-frames): ultra-fast SDR hardware HEVC."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Av1, BitDepth::Bit10) => {
+                    "VAAPI GPU av1_vaapi (p010 10-bit): RDNA 4 hardware AV1 encoding (~400+ fps) using global_quality."
+                }
+                (EncodeBackend::FfmpegVaapi, TargetCodec::Av1, BitDepth::Bit8) => {
+                    "VAAPI GPU av1_vaapi (nv12 8-bit): RDNA 4 hardware AV1 SDR encoding using global_quality."
+                }
+                (_, TargetCodec::H264, BitDepth::Bit8) => {
+                    "x264 8-bit: maximum device/hardware compatibility across TVs, consoles, and browsers."
+                }
+                (_, TargetCodec::H264, BitDepth::Bit10) => {
+                    "x264 10-bit: better gradient precision & compression than 8-bit, but software-decode only on most hardware."
+                }
+                (_, TargetCodec::Hevc, BitDepth::Bit8) => {
+                    "x265 8-bit: broad modern hardware decode support for SDR content."
+                }
+                (_, TargetCodec::Hevc, BitDepth::Bit10) => {
+                    "x265 10-bit: recommended archival default — reduces color banding even on 8-bit sources and preserves HDR10/DV."
+                }
+                (_, TargetCodec::Av1, BitDepth::Bit8) => {
+                    "SVT-AV1 8-bit: compact SDR encodes with modern browser & GPU decode support."
+                }
+                (_, TargetCodec::Av1, BitDepth::Bit10) => {
+                    "SVT-AV1 10-bit: highest archival compression efficiency, reduced banding, and full HDR support."
+                }
+            })
+            .w_full()
+            .wrap()
+            .font(CAPTION_FONT)
+            .color(pal.t.text_secondary),
+        );
+
+    // Card 2: Rate Control (Fine Quality Slider) & Speed Preset (CPU) or Hardware Info (VAAPI)
+    let full_preset_idx = EncoderPreset::ALL
+        .iter()
+        .position(|&p| p == cfg.preset)
+        .unwrap_or(3);
+    let full_preset_labels = codec.full_preset_labels();
+    let q_range = cfg.quality_slider_range();
+    let q_min = *q_range.start();
+    let q_max = *q_range.end();
+    let q_step = cfg.quality_slider_step();
+
+    let mut quality_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(if backend.is_gpu() {
+                        format!("Hardware CQP Quality ({q_metric})")
+                    } else {
+                        format!("Constant Quality ({q_metric}) & Encoder Speed")
+                    })
+                    .font(type_::LABEL)
+                    .color(pal.t.text),
+                )
+                .child(
+                    Badge::new(format!("{q_metric} {:.1}", cfg.rf))
+                        .variant(BadgeVariant::Accent)
+                        .build(kit),
+                ),
+        )
+        .child(
+            Slider::new("enc-rf-slider", cfg.rf)
+                .range(q_range)
+                .step(q_step)
+                .label(format!(
+                    "Quality {q_metric} ({q_min:.0} = highest quality, {q_max:.0} = smallest file)"
+                ))
+                .value_text(format!("{q_metric} {:.1}", cfg.rf))
+                .disabled(busy)
+                .fill()
+                .on_change(|s: &mut AppState, val, _| s.set_rf(val))
+                .build(kit),
+        );
+
+    if backend.is_gpu() {
+        let dev_str = s
+            .tools
+            .vaapi_device
+            .as_deref()
+            .unwrap_or("/dev/dri/renderD128");
+        let upload_fmt = if eff_depth == BitDepth::Bit10 {
+            "p010 (10-bit)"
+        } else {
+            "nv12 (8-bit)"
+        };
+        quality_card = quality_card.child(
+            text(format!(
+                "VAAPI hardware VCN silicon runs at full fixed-function speed · Device: {dev_str} · Surface: {upload_fmt}"
+            ))
+            .w_full()
+            .wrap()
+            .font(CAPTION_FONT)
+            .color(pal.success),
+        );
+    } else {
+        let preset_flag = if backend == EncodeBackend::HandBrakeCpu {
+            "--encoder-preset"
+        } else {
+            "-preset"
+        };
+        quality_card = quality_card.child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            text(format!("{} Speed / Compression Preset", codec.label()))
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            text(format!(
+                                "{preset_flag} {}",
+                                codec.preset_cli_value(cfg.preset)
+                            ))
+                            .font(MONO_FONT)
+                            .color(pal.accent),
+                        ),
+                )
+                .child(
+                    SegmentedControl::new(&full_preset_labels, Some(full_preset_idx))
+                        .width(None)
+                        .on_pick(|s: &mut AppState, idx, _| {
+                            if let Some(&preset) = EncoderPreset::ALL.get(idx) {
+                                s.set_preset(preset);
+                            }
+                        })
+                        .build(kit)
+                        .key("enc-full-preset-segment"),
+                ),
+        );
+    }
+
+    // Card 3: Codec-Specific Tuning (Tune, Profile, AV1 Film Grain, HDR & Decomb)
+    let tunes = codec.tune_options();
+    let tune_labels: Vec<&str> = tunes.iter().map(|t| t.label()).collect();
+    let tune_idx = tunes.iter().position(|&t| t == cfg.tune).unwrap_or(0);
+
+    let profiles = codec.profile_options(cfg.bit_depth);
+    let profile_labels: Vec<&str> = profiles.iter().map(|(_, lbl)| *lbl).collect();
+    let profile_idx = profiles
+        .iter()
+        .position(|(p, _)| *p == cfg.profile)
+        .unwrap_or(0);
+
+    let mut tuning_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            text(format!("{} Codec-Specific Tuning", codec.label()))
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        );
+
+    if !backend.is_gpu() {
+        tuning_card = tuning_card.child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Encoder Tune")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    SegmentedControl::new(&tune_labels, Some(tune_idx))
+                        .width(None)
+                        .on_pick(|s: &mut AppState, idx, _| {
+                            let opts = s.config.target_codec.tune_options();
+                            if let Some(&t) = opts.get(idx) {
+                                s.set_tune(t);
+                            }
+                        })
+                        .build(kit)
+                        .key("enc-tune-segment"),
+                ),
+        );
+    }
+
+    tuning_card = tuning_card.child(
+            row()
+                .w_full()
+                .gap(SPACE_4)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Encoder Profile")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(&profile_labels, Some(profile_idx))
+                                .width(None)
+                                .on_pick(|s: &mut AppState, idx, _| {
+                                    let opts = s
+                                        .config
+                                        .target_codec
+                                        .profile_options(s.config.bit_depth);
+                                    if let Some(&(p, _)) = opts.get(idx) {
+                                        s.set_profile(p);
+                                    }
+                                })
+                                .build(kit)
+                                .key("enc-profile-segment"),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S2)
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .center_y()
+                                .child(
+                                    text("Comb Detect & Decomb")
+                                        .font(type_::BODY)
+                                        .color(pal.t.text),
+                                )
+                                .child(
+                                    Switch::new(cfg.decomb)
+                                        .label("Decomb")
+                                        .hide_label()
+                                        .on_toggle(|s: &mut AppState| s.toggle_decomb())
+                                        .build(kit)
+                                        .key("enc-decomb-switch"),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .justify_between()
+                                .center_y()
+                                .child(
+                                    text(if codec.supports_hdr_metadata(cfg.bit_depth) {
+                                        "Preserve HDR Metadata"
+                                    } else {
+                                        "Preserve HDR (10-bit HEVC/AV1)"
+                                    })
+                                    .font(type_::BODY)
+                                    .color(if codec.supports_hdr_metadata(cfg.bit_depth) {
+                                        pal.t.text
+                                    } else {
+                                        pal.t.text_secondary
+                                    }),
+                                )
+                                .child(
+                                    Switch::new(
+                                        cfg.preserve_hdr
+                                            && codec.supports_hdr_metadata(cfg.bit_depth),
+                                    )
+                                    .label("Preserve HDR")
+                                    .hide_label()
+                                    .on_toggle(|s: &mut AppState| s.toggle_preserve_hdr())
+                                    .build(kit)
+                                    .key("enc-hdr-switch"),
+                                ),
+                        ),
+                ),
+        );
+
+    if codec == TargetCodec::Av1 && !backend.is_gpu() {
+        let grain_choices: &[u8] = &[0, 4, 8, 15];
+        let grain_idx = grain_choices
+            .iter()
+            .position(|&g| g == cfg.av1_film_grain)
+            .unwrap_or(0);
+        tuning_card = tuning_card.child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .child(
+                            text("AV1 Film Grain Synthesis (-x film-grain)")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            text("preserves organic film texture at lower bitrates")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    SegmentedControl::new(
+                        &["Off (0)", "Subtle (4)", "Medium (8)", "Heavy Film (15)"],
+                        Some(grain_idx),
+                    )
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        let grain = match idx {
+                            1 => 4,
+                            2 => 8,
+                            3 => 15,
+                            _ => 0,
+                        };
+                        s.set_av1_film_grain(grain);
+                    })
+                    .build(kit)
+                    .key("enc-av1-grain-segment"),
+                ),
+        );
+    }
+
+    // Card 4: Audio, Subtitles, Custom --encopts & Live CLI Preview
+    let audio_idx = match cfg.audio_mode {
+        AudioMode::CopyAll => 0,
+        AudioMode::Aac192 => 1,
+        AudioMode::Opus128 => 2,
+    };
+    let sub_idx = match cfg.subtitle_mode {
+        SubtitleMode::CopyAll => 0,
+        SubtitleMode::Drop => 1,
+    };
+    let cli_preview = build_encode_preview(&cfg, s.tools.vaapi_device.as_deref());
+
+    let streams_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            text("Audio, Subtitles & Advanced Options")
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(SPACE_4)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Audio Tracks")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                &[
+                                    AudioMode::CopyAll.label(),
+                                    AudioMode::Aac192.label(),
+                                    AudioMode::Opus128.label(),
+                                ],
+                                Some(audio_idx),
+                            )
+                            .width(None)
+                            .on_pick(|s: &mut AppState, idx, _| {
+                                s.set_audio_mode(match idx {
+                                    1 => AudioMode::Aac192,
+                                    2 => AudioMode::Opus128,
+                                    _ => AudioMode::CopyAll,
+                                });
+                            })
+                            .build(kit)
+                            .key("enc-audio-segment"),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(space::S1)
+                        .child(
+                            text("Subtitles")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            SegmentedControl::new(
+                                &[SubtitleMode::CopyAll.label(), SubtitleMode::Drop.label()],
+                                Some(sub_idx),
+                            )
+                            .width(None)
+                            .on_pick(|s: &mut AppState, idx, _| {
+                                s.set_subtitle_mode(if idx == 1 {
+                                    SubtitleMode::Drop
+                                } else {
+                                    SubtitleMode::CopyAll
+                                });
+                            })
+                            .build(kit)
+                            .key("enc-subtitle-segment"),
+                        ),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Extra HandBrake --encopts (-x)")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    TextInput::new(&s.extra_encopts_input)
+                        .placeholder(match codec {
+                            TargetCodec::H264 => "e.g. ref=4:bframes=4:aq-mode=2",
+                            TargetCodec::Hevc => "e.g. aq-mode=3:strong-intra-smoothing=0",
+                            TargetCodec::Av1 => "e.g. enable-overlays=1:tune=0",
+                        })
+                        .width(None)
+                        .on_edit(|s: &mut AppState| &mut s.extra_encopts_input)
+                        .build(kit)
+                        .key("enc-extra-opts-input"),
+                ),
+        )
+        .child(Divider::horizontal().build(kit))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(format!("Live {} Command Preview", backend.label()))
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    Button::new("Copy CLI")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            let cmd = build_encode_preview(
+                                &s.effective_config(),
+                                s.tools.vaapi_device.as_deref(),
+                            );
+                            tx.copy(cmd);
+                            s.set_banner(false, "Copied encoder command preview to clipboard.");
+                        })
+                        .build(kit)
+                        .key("copy-cli-btn"),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .padding(space::S3)
+                .radius(radius::SM)
+                .fill(pal.t.bg)
+                .border(pal.hair, pal.t.card_border)
+                .child(
+                    text(cli_preview)
+                        .w_full()
+                        .wrap()
+                        .font(MONO_FONT)
+                        .color(pal.t.text_secondary),
+                ),
+        );
+
+    let scroll_inner = col()
+        .w_full()
+        .pb(SPACE_5)
+        .gap(space::S3)
+        .child(format_card)
+        .child(quality_card)
+        .child(tuning_card)
+        .child(streams_card);
+
+    col()
+        .key("encoding-tab")
+        .w_full()
+        .h_full()
+        .gap(space::S3)
+        .child(header)
+        .child(
+            scroll_inner
+                .scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0),
+        )
+}
+
+fn report_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let records = s.report_records();
+    let lifetime = s.lifetime_summary();
+
+    let toolbar = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .gap(space::S2)
+        .child(
+            col()
+                .gap(2.0)
+                .child(
+                    text(if !s.session_records.is_empty() {
+                        "Current Session Savings Delta"
+                    } else {
+                        "Saved Conversion History Delta"
+                    })
+                    .font(type_::LABEL)
+                    .color(pal.t.text),
+                )
+                .child(
+                    text(format!(
+                        "Lifetime across {} file(s): {} -> {} (saved {}, {:.1}%)",
+                        lifetime.converted_count,
+                        format_bytes(lifetime.before_bytes),
+                        format_bytes(lifetime.after_bytes),
+                        format_bytes_signed(lifetime.saved_bytes),
+                        lifetime.savings_pct
+                    ))
+                    .font(CAPTION_FONT)
+                    .color(pal.t.text_secondary),
+                ),
+        )
+        .child(
+            row()
+                .gap(space::S2)
+                .child(
+                    Button::new("Copy Report")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(records.is_empty())
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            tx.copy(s.build_markdown_report());
+                            s.set_banner(false, "Copied Markdown savings report to clipboard.");
+                        })
+                        .build(kit)
+                        .key("copy-report-btn"),
+                )
+                .child(
+                    Button::new("Export MD...")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(records.is_empty())
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            let options = FileDialogOptions {
+                                title: "Export Markdown Savings Report".into(),
+                                directory: s.resolved_root.clone(),
+                                file_name: Some("hevc-savings-report.md".into()),
+                                filters: vec![("Markdown".into(), vec!["md".into()])],
+                                ..Default::default()
+                            };
+                            tx.save_file(options, |s: &mut AppState, result, _| match result {
+                                Ok(Some(path)) => s.save_report_to_path(path, false),
+                                Ok(None) => {}
+                                Err(e) => s.set_banner(true, format!("Save dialog error: {e}")),
+                            });
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Export CSV...")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(records.is_empty())
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            let options = FileDialogOptions {
+                                title: "Export CSV Savings Report".into(),
+                                directory: s.resolved_root.clone(),
+                                file_name: Some("hevc-savings-report.csv".into()),
+                                filters: vec![("CSV".into(), vec!["csv".into()])],
+                                ..Default::default()
+                            };
+                            tx.save_file(options, |s: &mut AppState, result, _| match result {
+                                Ok(Some(path)) => s.save_report_to_path(path, true),
+                                Ok(None) => {}
+                                Err(e) => s.set_banner(true, format!("Save dialog error: {e}")),
+                            });
+                        })
+                        .build(kit),
+                ),
+        );
+
+    if records.is_empty() {
+        return col()
+            .key("report-tab")
+            .w_full()
+            .h_full()
+            .gap(space::S3)
+            .child(toolbar)
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .center()
+                    .padding(space::S6)
+                    .gap(space::S2)
+                    .radius(radius::LG)
+                    .fill(pal.t.card)
+                    .border(pal.hair, pal.t.card_border)
+                    .child(text("No Conversions Recorded Yet").font(type_::TITLE).color(pal.t.text))
+                    .child(
+                        text("Once files are converted and verified, before/after byte deltas and verification checks appear here.")
+                            .font(type_::BODY)
+                            .color(pal.t.text_secondary),
+                    ),
+            );
+    }
+
+    let total_orig: u64 = records.iter().map(|r| r.orig_bytes).sum();
+    let total_new: u64 = records.iter().map(|r| r.new_bytes).sum();
+    let ratio = if total_orig > 0 {
+        (total_new as f32 / total_orig as f32).clamp(0.02, 1.0)
+    } else {
+        1.0
+    };
+    let saved_total = total_orig as i64 - total_new as i64;
+    let saved_pct = if total_orig > 0 {
+        (saved_total as f64 / total_orig as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    // Visual Before vs After comparison bar
+    let visual_bar = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S2)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text(format!(
+                        "Before {}  →  After {}",
+                        format_bytes(total_orig),
+                        format_bytes(total_new)
+                    ))
+                    .font(type_::LABEL)
+                    .color(pal.t.text),
+                )
+                .child(
+                    text(format!(
+                        "Saved {} (-{:.1}%)",
+                        format_bytes_signed(saved_total),
+                        saved_pct
+                    ))
+                    .font(type_::LABEL)
+                    .color(pal.success),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(16.0)
+                .radius(radius::SM)
+                .fill(pal.success.alpha(0.28))
+                .clip_rounded(radius::SM)
+                .child(
+                    el().h_full()
+                        .w_frac(ratio)
+                        .fill(pal.accent)
+                        .radius(radius::SM),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(
+                    text(format!(
+                        "Blue = new {} footprint",
+                        s.config.target_codec.label()
+                    ))
+                    .font(CAPTION_FONT)
+                    .color(pal.accent),
+                )
+                .child(
+                    text("Green = reclaimed storage")
+                        .font(CAPTION_FONT)
+                        .color(pal.success),
+                ),
+        );
+
+    let mut rows_col = col().key("report-rows").w_full().gap(space::S2);
+    for (idx, rec) in records.iter().rev().enumerate() {
+        let item_ratio = if rec.orig_bytes > 0 {
+            (rec.new_bytes as f32 / rec.orig_bytes as f32).clamp(0.03, 1.0)
+        } else {
+            1.0
+        };
+        rows_col = rows_col.child(
+            col()
+                .key(format!("report-row-{idx}"))
+                .w_full()
+                .padding(SPACE_4)
+                .gap(space::S3)
+                .radius(radius::MD)
+                .fill(pal.t.card)
+                .border(pal.hair, pal.t.card_border)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .gap(space::S2)
+                        .child(
+                            text(rec.file_name.clone())
+                                .grow(1.0)
+                                .truncate()
+                                .font(type_::LABEL)
+                                .color(pal.t.text),
+                        )
+                        .child(
+                            Badge::new(format!("{} -> {}", rec.orig_codec, rec.target_codec))
+                                .variant(BadgeVariant::Neutral)
+                                .build(kit),
+                        )
+                        .child(
+                            Badge::new(if rec.original_deleted {
+                                "Orig Deleted"
+                            } else {
+                                "Orig Kept"
+                            })
+                            .variant(if rec.original_deleted {
+                                BadgeVariant::Warning
+                            } else {
+                                BadgeVariant::Subtle
+                            })
+                            .build(kit),
+                        )
+                        .child(
+                            Badge::new(format!(
+                                "-{} ({:.1}%)",
+                                format_bytes_signed(rec.saved_bytes),
+                                rec.savings_pct
+                            ))
+                            .variant(BadgeVariant::Success)
+                            .build(kit),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .h(10.0)
+                        .radius(5.0)
+                        .fill(pal.success.alpha(0.32))
+                        .clip_rounded(5.0)
+                        .child(el().h_full().w_frac(item_ratio).fill(pal.accent)),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(space::S2)
+                        .child(
+                            text(format!(
+                                "{} -> {} · RF {:.0} {} · {}",
+                                format_bytes(rec.orig_bytes),
+                                format_bytes(rec.new_bytes),
+                                rec.rf,
+                                rec.preset,
+                                format_duration(rec.elapsed_secs)
+                            ))
+                            .font(MONO_FONT)
+                            .color(pal.t.text_secondary),
+                        )
+                        .child(
+                            text(format!("✓ {}", rec.verify_summary))
+                                .truncate()
+                                .font(CAPTION_FONT)
+                                .color(pal.success),
+                        ),
+                ),
+        );
+    }
+
+    col()
+        .key("report-tab")
+        .w_full()
+        .h_full()
+        .gap(space::S3)
+        .child(toolbar)
+        .child(visual_bar)
+        .child(
+            rows_col
+                .scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0),
+        )
+}
+
+fn logs_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let toolbar = row()
+        .w_full()
+        .justify_between()
+        .center_y()
+        .child(
+            text(format!("Activity Log ({} lines)", s.logs.len()))
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(
+            row()
+                .gap(space::S2)
+                .child(
+                    Button::new("Copy Logs")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut AppState, tx: &mut Tx| {
+                            tx.copy(s.logs.join("\n"));
+                            s.set_banner(false, "Copied activity logs to clipboard.");
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Clear")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut AppState| s.clear_logs())
+                        .build(kit),
+                ),
+        );
+
+    let mut log_col = col()
+        .key("log-lines")
+        .w_full()
+        .padding(space::S3)
+        .gap(4.0);
+    for line in &s.logs {
+        log_col = log_col.child(
+            text(line.clone())
+                .w_full()
+                .wrap()
+                .font(MONO_FONT)
+                .color(pal.t.text_secondary),
+        );
+    }
+
+    col()
+        .key("logs-tab")
+        .w_full()
+        .h_full()
+        .gap(space::S2)
+        .child(toolbar)
+        .child(
+            log_col
+                .scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .radius(radius::MD)
+                .fill(pal.t.card)
+                .border(pal.hair, pal.t.card_border),
+        )
+}
+
+fn confirm_delete_modal(s: &AppState, kit: &Kit, pal: Palette) -> El {
+    let count = s.selected_convertible_count();
+    let bytes = s.selected_convertible_bytes();
+    let verify_desc = match s.config.verify_mode {
+        VerifyMode::StandardProbe => format!(
+            "ffprobe check ({} stream, non-zero dimensions, duration match, audio preserved)",
+            s.config.target_codec.label()
+        ),
+        VerifyMode::DeepDecode => {
+            "ffprobe metadata check + ffmpeg bitstream decode check + destination copy byte-size match"
+                .to_string()
+        }
+    };
+
+    let dialog = col()
+        .key("confirm-delete-dialog")
+        .role("dialog")
+        .label("Confirm Original Deletion After Verification")
+        .modal(true, |s: &mut AppState| s.confirm_delete_modal = false)
+        .w(540.0)
+        .padding(SPACE_5)
+        .gap(SPACE_4)
+        .radius(radius::LG)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.danger.alpha(0.6))
+        .child(
+            text("Confirm Verified Delete Mode")
+                .font(type_::TITLE)
+                .color(pal.t.text),
+        )
+        .child(
+            text(format!(
+                "You are about to convert {count} file(s) ({}) to {} ({}) with Delete After Verify enabled.",
+                format_bytes(bytes),
+                s.config.target_codec.label(),
+                s.config.encoder_detail()
+            ))
+            .w_full()
+            .wrap()
+            .font(type_::BODY)
+            .color(pal.t.text),
+        )
+        .child(
+            Callout::new()
+                .variant(CalloutVariant::Warning)
+                .title("Safety checks before any original is deleted")
+                .description(format!(
+                    "Each encode must pass {verify_desc} and save at least {:.0}%. If any check fails, the original is left untouched.",
+                    s.config.min_savings_pct
+                ))
+                .build(kit),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(space::S2)
+                .child(spacer())
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| s.confirm_delete_modal = false)
+                        .build(kit)
+                        .key("confirm-delete-cancel"),
+                )
+                .child(
+                    Button::new("Keep Originals Instead")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| {
+                            s.set_original_policy(OriginalPolicy::KeepOriginal);
+                            s.start_conversion_now();
+                        })
+                        .build(kit)
+                        .key("confirm-keep-instead"),
+                )
+                .child(
+                    Button::new("Verify & Delete Originals")
+                        .variant(ButtonVariant::Danger)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut AppState| s.start_conversion_now())
+                        .build(kit)
+                        .key("confirm-delete-proceed"),
+                ),
+        );
+
+    el().key("confirm-delete-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(Color::BLACK.alpha(0.5))
+        .child(dialog)
+}

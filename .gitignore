@@ -1,0 +1,5 @@
+/target/
+*.log
+*.hevc_bak
+.hevc_tmp_*
+.DS_Store
