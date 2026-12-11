@@ -213,11 +213,11 @@ impl AppState {
             vaapi_device: Some("/dev/dri/renderD128".into()),
             vaapi_gpu_name: Some("AMD Radeon RX 9070 XT".into()),
         };
-        s.target_input = TextEdit::new("/home/okuu/Videos/TV-Shows");
-        s.resolved_root = Some(PathBuf::from("/home/okuu/Videos/TV-Shows"));
+        s.target_input = TextEdit::new("/media/TV-Shows");
+        s.resolved_root = Some(PathBuf::from("/media/TV-Shows"));
         s.items = vec![
             MediaItem {
-                path: PathBuf::from("/home/okuu/Videos/TV-Shows/Episode01.mkv"),
+                path: PathBuf::from("/media/TV-Shows/Episode01.mkv"),
                 rel_path: "Episode01.mkv".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "h264".into(),
@@ -241,7 +241,7 @@ impl AppState {
                 },
             },
             MediaItem {
-                path: PathBuf::from("/home/okuu/Videos/TV-Shows/Episode02.mp4"),
+                path: PathBuf::from("/media/TV-Shows/Episode02.mp4"),
                 rel_path: "Episode02.mp4".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "h264".into(),
@@ -257,7 +257,7 @@ impl AppState {
                 status: ItemStatus::Convertible,
             },
             MediaItem {
-                path: PathBuf::from("/home/okuu/Videos/TV-Shows/Episode03.mkv"),
+                path: PathBuf::from("/media/TV-Shows/Episode03.mkv"),
                 rel_path: "Episode03.mkv".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "hevc".into(),
@@ -276,8 +276,8 @@ impl AppState {
         s.session_records = vec![HistoryRecord {
             timestamp_unix: 1_765_400_000,
             file_name: "Episode01.mkv".into(),
-            source_path: "/home/okuu/Videos/TV-Shows/Episode01.mkv".into(),
-            output_path: "/home/okuu/Videos/TV-Shows/Episode01.mkv".into(),
+            source_path: "/media/TV-Shows/Episode01.mkv".into(),
+            output_path: "/media/TV-Shows/Episode01.mkv".into(),
             orig_codec: "h264".into(),
             target_codec: "hevc".into(),
             orig_bytes: 2_650_000_000,
@@ -1373,12 +1373,12 @@ fn state_dir() -> PathBuf {
     PathBuf::from(home)
         .join(".local")
         .join("state")
-        .join("hevc-migrator")
+        .join("ribbonmux")
 }
 
 fn cache_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".cache").join("hevc-migrator")
+    PathBuf::from(home).join(".cache").join("ribbonmux")
 }
 
 fn history_path() -> PathBuf {

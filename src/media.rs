@@ -2388,7 +2388,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let base = PathBuf::from(home)
             .join(".cache")
-            .join("hevc-migrator")
+            .join("ribbonmux")
             .join(format!("e2e_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
@@ -2570,7 +2570,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let base = PathBuf::from(home)
             .join(".cache")
-            .join("hevc-migrator")
+            .join("ribbonmux")
             .join(format!("e2e_ffmpeg_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
@@ -2718,7 +2718,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         let base = PathBuf::from(home)
             .join(".cache")
-            .join("hevc-migrator")
+            .join("ribbonmux")
             .join(format!("e2e_multitrack_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();

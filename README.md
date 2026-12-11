@@ -25,7 +25,7 @@ Licensed under the [MIT License](LICENSE).
 - **Per-File Queue Control:** Select or deselect individual files before running a batch, with live codec breakdown summaries and estimated storage savings.
 - **HandBrakeCLI Pipeline:**
   - Auto-detects `HandBrakeCLI` from `PATH`, Flatpak (`fr.handbrake.ghb`), or `distrobox-host-exec`.
-  - Stages every file locally under `~/.cache/hevc-migrator/` before encoding so SMB/NAS shares stay fast and resilient.
+  - Stages every file locally under `~/.cache/ribbonmux/` before encoding so SMB/NAS shares stay fast and resilient.
   - Preserves all audio tracks (lossless/passthrough copy with AAC fallback), all subtitle tracks (never burned in), chapters, and HDR dynamic metadata inside an MKV container.
   - Streams live progress (`%`, FPS, ETA) for both the active file and the overall batch, with a clean **Stop** button that terminates HandBrake without modifying the source file.
 - **Keep or Delete Originals Safely:**
@@ -34,7 +34,7 @@ Licensed under the [MIT License](LICENSE).
 - **Before → After Savings Report:**
   - KPI summary cards (**Before**, **After**, **Space Saved**, **Progress**).
   - Visual Blue (new HEVC footprint) vs. Green (reclaimed storage) comparison bars for both the full batch and each individual file.
-  - Persistent lifetime conversion history saved at `~/.local/state/hevc-migrator/history.json`.
+  - Persistent lifetime conversion history saved at `~/.local/state/ribbonmux/history.json`.
   - One-click **Copy Report**, **Export MD...**, and **Export CSV...**.
 
 ---
@@ -53,39 +53,29 @@ Licensed under the [MIT License](LICENSE).
 
 ## Quick Start
 
-### Run the Installed Binary
-If symlinked to `~/.local/bin/ribbonmux` (also aliased as `hevc-migrator`):
+### Clone, Test & Build from Source
 
 ```bash
-ribbonmux
-```
+git clone https://github.com/Reiuiji/ribbonmux.git
+cd ribbonmux
 
-Or run the compiled release binary directly:
-
-```bash
-/home/okuu/projects/hevc-migrator/target/release/ribbonmux
-```
-
-### Build & Test from Source
-
-```bash
-cd /home/okuu/projects/hevc-migrator
-
-# Run all unit tests, headless Rune UI tests, and live HandBrake end-to-end test
+# Run all unit tests, headless Rune UI tests, and live encoder end-to-end tests
 cargo test
 
 # Build optimized release binary
 cargo build --release
 
+# Run directly
+./target/release/ribbonmux
+
 # Optional: symlink onto PATH
-ln -sf "$(pwd)/target/release/hevc-migrator" "$HOME/.local/bin/hevc-migrator"
+ln -sf "$(pwd)/target/release/ribbonmux" "$HOME/.local/bin/ribbonmux"
 ```
 
-> **Distrobox note (Fedora Atomic / Bazzite):** If your Rust `1.99.1` toolchain and Cargo cache live inside your `Archeon` distrobox, build inside `Archeon` with:
+> **Distrobox / Atomic Linux note:** If your Rust `1.99.1` toolchain and Cargo cache live inside a distrobox container (e.g., Arch on Fedora Atomic / Bazzite), build inside your container:
 > ```bash
-> distrobox enter Archeon -- sh -c '
->   export PATH="$HOME/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$PATH"
->   cd /home/okuu/projects/hevc-migrator && cargo test && cargo build --release
+> distrobox enter <your-distrobox> -- sh -c '
+>   cargo test && cargo build --release
 > '
 > ```
 > The resulting release binary links cleanly against host libraries and runs directly on the host.
@@ -128,7 +118,7 @@ No original file is ever overwritten or deleted unless **every** check passes in
 | **2. Stream Probe** | `ffprobe` parses container and streams cleanly | Temp deleted, original untouched |
 | **3. Codec & Resolution** | Primary video stream matches selected target (`h264`, `hevc`, or `av1`) with `width > 0 && height > 0` | Temp deleted, original untouched |
 | **4. Duration Match** | `|out_duration - orig_duration| <= max(5s, 2% of orig)` | Temp deleted, original untouched |
-| **5. Audio Integrity** | If original had `> 0` audio streams, output has `> 0` audio streams | Temp deleted, original untouched |
+| **5. Audio & Subtitle Integrity** | Exact audio track count preserved (`out >= orig`), and exact subtitle track count preserved when `Copy All (Soft)` is enabled | Temp deleted, original untouched |
 | **6. Deep Decode** *(when enabled)* | `ffmpeg -v error -xerror` decodes video frames with zero errors | Temp deleted, original untouched |
 | **7. Min Savings Guard** | Size savings `% >= min_savings_pct` | Marked `Kept Orig`, temp deleted, original untouched |
 | **8. Copy-Back Check** | Copied `.hevc_tmp_<name>.mkv` on target filesystem matches exact staged byte size | Temp deleted, original untouched |
@@ -140,46 +130,49 @@ No original file is ever overwritten or deleted unless **every** check passes in
 
 | Path | Purpose |
 | --- | --- |
-| `~/.cache/hevc-migrator/work_<pid>/` | Temporary local staging directory (cleaned up automatically after each batch) |
-| `~/.local/state/hevc-migrator/history.json` | Persistent lifetime conversion & byte-savings history |
-| `~/.local/state/hevc-migrator/logs/handbrake_<ts>.log` | Detailed HandBrakeCLI stderr logs for each run |
+| `~/.cache/ribbonmux/work_<pid>/` | Temporary local staging directory (cleaned up automatically after each batch) |
+| `~/.local/state/ribbonmux/history.json` | Persistent lifetime conversion & byte-savings history |
+| `~/.local/state/ribbonmux/logs/<backend>_<ts>.log` | Detailed HandBrakeCLI / FFmpeg stderr logs for each run |
 
 ---
 
 ## Project Layout
 
 ```text
-hevc-migrator/
-├── Cargo.toml             # Crate manifest pinned to anomalyco/rune rev 63b38b7
+ribbonmux/
+├── Cargo.toml             # Crate manifest pinned to anomalyco/rune rev 63b38b7 (MIT)
+├── LICENSE                # MIT License
 ├── rust-toolchain.toml    # Pins Rust 1.99.1 for Rune compatibility
 ├── README.md              # User & build documentation
 ├── docs/
 │   └── ARCHITECTURE.md    # Internal design, concurrency & testing guide
 └── src/
     ├── main.rs            # Rune App/AppSpec entry point, demo scenes & headless UI tests
-    ├── media.rs           # Discovery, ffprobe, HandBrakeCLI runner, verification & safe swap
+    ├── media.rs           # Discovery, ffprobe, HandBrake/FFmpeg/VAAPI runners, verification & safe swap
     ├── state.rs           # AppState, background workers, cancellation & history persistence
-    └── views.rs           # Rune + rune-kit UI views (sidebar, KPIs, queue, report, modal)
+    └── views.rs           # Rune + rune-kit UI views (sidebar, KPIs, queue, encoding options, report, modal)
 ```
 
 ---
 
 ## Headless UI Snapshots (Development)
 
-Debug builds include Rune's built-in deterministic snapshot tooling with three named demo scenes (`default`, `report`, `light`):
+Debug builds include Rune's built-in deterministic snapshot tooling with named demo scenes (`default`, `encoding`, `encoding-av1`, `encoding-gpu`, `report`, `light`):
 
 ```bash
 cargo build
-./target/debug/hevc-migrator --scene default --snap /tmp/queue.png --scale 1
-./target/debug/hevc-migrator --scene report  --snap /tmp/report.png --scale 1
-./target/debug/hevc-migrator --scene light   --snap /tmp/light.png --scale 1
+./target/debug/ribbonmux --scene default      --snap /tmp/queue.png --scale 1
+./target/debug/ribbonmux --scene encoding     --snap /tmp/encoding.png --scale 1
+./target/debug/ribbonmux --scene encoding-gpu --snap /tmp/encoding-gpu.png --scale 1
+./target/debug/ribbonmux --scene report       --snap /tmp/report.png --scale 1
+./target/debug/ribbonmux --scene light        --snap /tmp/light.png --scale 1
 ```
 
 ---
 
 ## Troubleshooting
 
-- **`No HB` badge in the sidebar:** Install HandBrakeCLI natively or install the Flathub HandBrake Flatpak (`flatpak install flathub fr.handbrake.ghb`). Restart `hevc-migrator` so it re-detects the toolchain.
+- **`No HB` badge in the sidebar:** Install HandBrakeCLI natively or install the Flathub HandBrake Flatpak (`flatpak install flathub fr.handbrake.ghb`), or switch **Encoder Engine** to `FFmpeg` / `VAAPI GPU`. Restart `ribbonmux` to re-detect the toolchain.
 - **`SMB share is not mounted locally`:** Mount the share first with `gio mount smb://user@host/share` (or mount via kernel CIFS under `/mnt/...`), then re-click **Analyze**.
-- **HandBrakeCLI exited with a non-zero code:** Check the **Logs** tab for the exact log path under `~/.local/state/hevc-migrator/logs/`. Your original file is always left untouched on encode failure.
+- **Encoder exited with a non-zero code:** Check the **Logs** tab for the exact log path under `~/.local/state/ribbonmux/logs/`. Your original file is always left untouched on encode failure.
 - **See also:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for architecture details, concurrency design, and test coverage.

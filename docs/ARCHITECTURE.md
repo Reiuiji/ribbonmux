@@ -29,7 +29,7 @@ Contains zero UI or Rune dependencies so it can be unit-tested and exercised ind
 - **Safe Cancellation (zero `unsafe`):**
   - Shared `Arc<AtomicBool>` (`stop_flag`) signals workers to abort cleanly between phases or mid-encode.
   - Active HandBrakeCLI `std::process::Child` is stored in `Arc<Mutex<Option<Child>>>` after taking its `stdout` pipe, allowing the UI **Stop** button to call `child.kill()` safely and immediately.
-- **Persistence:** Saves lifetime conversion history atomically (`.json.tmp` → rename) to `~/.local/state/hevc-migrator/history.json`.
+- **Persistence:** Saves lifetime conversion history atomically (`.json.tmp` → rename) to `~/.local/state/ribbonmux/history.json`.
 
 ### `src/views.rs` — Rune + `rune-kit` UI
 - Pure declarative `view(s: &AppState, cx: &mut Cx<AppState>) -> El`.
