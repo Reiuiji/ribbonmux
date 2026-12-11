@@ -29,6 +29,12 @@ fn main() {
                 s.set_backend(crate::media::EncodeBackend::FfmpegVaapi);
                 s.set_target_codec(crate::media::TargetCodec::Av1);
             }),
+            ("encoding-nvenc", |s| {
+                *s = AppState::demo_state();
+                s.tab = ActiveTab::Encoding;
+                s.set_backend(crate::media::EncodeBackend::FfmpegNvenc);
+                s.set_target_codec(crate::media::TargetCodec::Hevc);
+            }),
             ("report", |s| {
                 *s = AppState::demo_state();
                 s.tab = ActiveTab::Report;
@@ -168,13 +174,22 @@ mod tests {
         assert!(!rt.state.items[1].selected);
         assert!(rt.find("enc-av1-grain-segment").is_none());
 
-        // Switching Encoder Engine to VAAPI GPU activates RX 9070 XT hardware VAAPI & adapts quality scale
-        let (gx, gy) = find_by_label(&rt, "VAAPI GPU");
+        // Switching Encoder Engine to VAAPI activates AMD/Intel VAAPI & adapts quality scale
+        let (gx, gy) = find_by_label(&rt, "VAAPI");
         rt.pointer_down(gx, gy);
         rt.pointer_up(gx, gy);
         rt.frame(0.0);
         assert_eq!(rt.state.config.backend, crate::media::EncodeBackend::FfmpegVaapi);
         assert!((rt.state.config.rf - 24.0).abs() < 0.01);
         assert!(rt.find("enc-full-preset-segment").is_none());
+
+        // Switching Encoder Engine to NVENC activates NVIDIA NVENC & exposes p1-p7 speed presets
+        let (nx, ny) = find_by_label(&rt, "NVENC");
+        rt.pointer_down(nx, ny);
+        rt.pointer_up(nx, ny);
+        rt.frame(0.0);
+        assert_eq!(rt.state.config.backend, crate::media::EncodeBackend::FfmpegNvenc);
+        assert!((rt.state.config.rf - 24.0).abs() < 0.01);
+        assert!(rt.find("enc-full-preset-segment").is_some());
     }
 }

@@ -66,27 +66,34 @@ pub enum EncodeBackend {
     HandBrakeCpu,
     FfmpegCpu,
     FfmpegVaapi,
+    FfmpegNvenc,
 }
 
 impl EncodeBackend {
     pub fn label(self) -> &'static str {
         match self {
-            Self::HandBrakeCpu => "HandBrake",
-            Self::FfmpegCpu => "FFmpeg",
-            Self::FfmpegVaapi => "VAAPI GPU",
+            Self::HandBrakeCpu => "HB",
+            Self::FfmpegCpu => "CPU",
+            Self::FfmpegVaapi => "VAAPI",
+            Self::FfmpegNvenc => "NVENC",
         }
     }
 
     pub fn long_label(self) -> &'static str {
         match self {
-            Self::HandBrakeCpu => "HandBrakeCLI (CPU)",
+            Self::HandBrakeCpu => "HandBrake (CPU)",
             Self::FfmpegCpu => "FFmpeg (CPU)",
-            Self::FfmpegVaapi => "FFmpeg GPU (VAAPI)",
+            Self::FfmpegVaapi => "AMD/Intel (VAAPI)",
+            Self::FfmpegNvenc => "NVIDIA (NVENC)",
         }
     }
 
     pub fn is_gpu(self) -> bool {
-        matches!(self, Self::FfmpegVaapi)
+        matches!(self, Self::FfmpegVaapi | Self::FfmpegNvenc)
+    }
+
+    pub fn has_speed_presets(self) -> bool {
+        !matches!(self, Self::FfmpegVaapi)
     }
 }
 
@@ -505,8 +512,9 @@ impl Default for ConvertConfig {
 
 impl ConvertConfig {
     pub fn effective_bit_depth(&self) -> BitDepth {
-        // AMD VAAPI H.264 is 8-bit (nv12) only; HEVC & AV1 VAAPI support both 8-bit and 10-bit (p010).
-        if self.backend == EncodeBackend::FfmpegVaapi && self.target_codec == TargetCodec::H264 {
+        // Hardware H.264 (both AMD VAAPI and NVIDIA NVENC) is 8-bit only;
+        // HEVC & AV1 hardware encoders support both 8-bit and 10-bit.
+        if self.backend.is_gpu() && self.target_codec == TargetCodec::H264 {
             BitDepth::Bit8
         } else {
             self.bit_depth
@@ -532,6 +540,13 @@ impl ConvertConfig {
                 (TargetCodec::Av1, BitDepth::Bit8) => "av1_vaapi 8-bit GPU",
                 (TargetCodec::Av1, BitDepth::Bit10) => "av1_vaapi 10-bit GPU",
             },
+            EncodeBackend::FfmpegNvenc => match (self.target_codec, depth) {
+                (TargetCodec::H264, _) => "h264_nvenc 8-bit GPU",
+                (TargetCodec::Hevc, BitDepth::Bit8) => "hevc_nvenc 8-bit GPU",
+                (TargetCodec::Hevc, BitDepth::Bit10) => "hevc_nvenc 10-bit GPU",
+                (TargetCodec::Av1, BitDepth::Bit8) => "av1_nvenc 8-bit GPU",
+                (TargetCodec::Av1, BitDepth::Bit10) => "av1_nvenc 10-bit GPU",
+            },
         }
     }
 
@@ -544,6 +559,9 @@ impl ConvertConfig {
             (EncodeBackend::FfmpegVaapi, TargetCodec::H264) => "h264_vaapi",
             (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc) => "hevc_vaapi",
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => "av1_vaapi",
+            (EncodeBackend::FfmpegNvenc, TargetCodec::H264) => "h264_nvenc",
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc) => "hevc_nvenc",
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => "av1_nvenc",
             (_, TargetCodec::H264) => "libx264",
             (_, TargetCodec::Hevc) => "libx265",
             (_, TargetCodec::Av1) => "libsvtav1",
@@ -553,7 +571,9 @@ impl ConvertConfig {
     pub fn active_encoder_name(&self) -> &'static str {
         match self.backend {
             EncodeBackend::HandBrakeCpu => self.handbrake_encoder(),
-            EncodeBackend::FfmpegCpu | EncodeBackend::FfmpegVaapi => self.ffmpeg_encoder(),
+            EncodeBackend::FfmpegCpu
+            | EncodeBackend::FfmpegVaapi
+            | EncodeBackend::FfmpegNvenc => self.ffmpeg_encoder(),
         }
     }
 
@@ -561,6 +581,7 @@ impl ConvertConfig {
         match (self.backend, self.target_codec) {
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => "GQ",
             (EncodeBackend::FfmpegVaapi, _) => "QP",
+            (EncodeBackend::FfmpegNvenc, _) => "CQ",
             (EncodeBackend::FfmpegCpu, _) => "CRF",
             (EncodeBackend::HandBrakeCpu, _) => "RF",
         }
@@ -571,6 +592,9 @@ impl ConvertConfig {
             (EncodeBackend::FfmpegVaapi, TargetCodec::H264) => 24.0,
             (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc) => 26.0,
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 130.0,
+            (EncodeBackend::FfmpegNvenc, TargetCodec::H264) => 24.0,
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc) => 26.0,
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => 30.0,
             (_, c) => c.default_rf(),
         }
     }
@@ -581,6 +605,10 @@ impl ConvertConfig {
                 [20.0, 24.0, 28.0, 32.0]
             }
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => [100.0, 130.0, 150.0, 175.0],
+            (EncodeBackend::FfmpegNvenc, TargetCodec::H264 | TargetCodec::Hevc) => {
+                [20.0, 24.0, 26.0, 30.0]
+            }
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => [24.0, 30.0, 34.0, 38.0],
             (_, c) => c.rf_choices(),
         }
     }
@@ -589,6 +617,8 @@ impl ConvertConfig {
         match (self.backend, self.target_codec) {
             (EncodeBackend::FfmpegVaapi, TargetCodec::H264 | TargetCodec::Hevc) => 16.0..=38.0,
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 60.0..=200.0,
+            (EncodeBackend::FfmpegNvenc, TargetCodec::H264 | TargetCodec::Hevc) => 16.0..=36.0,
+            (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => 20.0..=44.0,
             (_, c) => c.rf_slider_range(),
         }
     }
@@ -596,14 +626,47 @@ impl ConvertConfig {
     pub fn quality_slider_step(&self) -> f32 {
         match (self.backend, self.target_codec) {
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 5.0,
-            (EncodeBackend::FfmpegVaapi, _) => 1.0,
+            (EncodeBackend::FfmpegVaapi | EncodeBackend::FfmpegNvenc, _) => 1.0,
             _ => 0.5,
+        }
+    }
+
+    pub fn nvenc_preset_cli(preset: EncoderPreset) -> &'static str {
+        match preset {
+            EncoderPreset::VeryFast => "p1",
+            EncoderPreset::Faster => "p2",
+            EncoderPreset::Fast => "p4",
+            EncoderPreset::Medium => "p5",
+            EncoderPreset::Slow => "p6",
+            EncoderPreset::Slower => "p7",
+        }
+    }
+
+    pub fn quick_preset_labels(&self) -> [&'static str; 3] {
+        match self.backend {
+            EncodeBackend::FfmpegNvenc => ["Fast (p4)", "Med (p5)", "Best (p7)"],
+            _ => self.target_codec.quick_preset_labels(),
+        }
+    }
+
+    pub fn full_preset_labels(&self) -> [&'static str; 6] {
+        match self.backend {
+            EncodeBackend::FfmpegNvenc => [
+                "p1 (Fastest)",
+                "p2 (Faster)",
+                "p4 (Fast)",
+                "p5 (Med)",
+                "p6 (Slow)",
+                "p7 (Best)",
+            ],
+            _ => self.target_codec.full_preset_labels(),
         }
     }
 
     pub fn preset_summary(&self) -> String {
         match self.backend {
             EncodeBackend::FfmpegVaapi => "vaapi-hw".to_string(),
+            EncodeBackend::FfmpegNvenc => Self::nvenc_preset_cli(self.preset).to_string(),
             _ => self.target_codec.preset_cli_value(self.preset).to_string(),
         }
     }
@@ -611,7 +674,7 @@ impl ConvertConfig {
     pub fn effective_encopts(&self) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if self.target_codec == TargetCodec::Av1
-            && self.backend != EncodeBackend::FfmpegVaapi
+            && !self.backend.is_gpu()
             && self.av1_film_grain > 0
         {
             parts.push(format!("film-grain={}", self.av1_film_grain));
@@ -647,18 +710,21 @@ pub struct ToolChain {
     pub ffmpeg: Option<Vec<String>>,
     pub vaapi_device: Option<String>,
     pub vaapi_gpu_name: Option<String>,
+    pub nvenc_gpu_name: Option<String>,
 }
 
 impl ToolChain {
     pub fn detect() -> Self {
         let ffmpeg = detect_binary_cmd("ffmpeg");
         let (vaapi_device, vaapi_gpu_name) = detect_vaapi_gpu(ffmpeg.as_deref());
+        let nvenc_gpu_name = detect_nvenc_gpu(ffmpeg.as_deref());
         Self {
             handbrake: detect_handbrake_cmd(),
             ffprobe: detect_binary_cmd("ffprobe"),
             ffmpeg,
             vaapi_device,
             vaapi_gpu_name,
+            nvenc_gpu_name,
         }
     }
 
@@ -674,14 +740,35 @@ impl ToolChain {
             EncodeBackend::HandBrakeCpu => self.handbrake.is_some(),
             EncodeBackend::FfmpegCpu => self.ffmpeg.is_some(),
             EncodeBackend::FfmpegVaapi => self.ffmpeg.is_some() && self.vaapi_device.is_some(),
+            EncodeBackend::FfmpegNvenc => self.ffmpeg.is_some() && self.nvenc_gpu_name.is_some(),
         }
     }
 
-    pub fn gpu_label(&self) -> String {
-        self.vaapi_gpu_name
-            .clone()
-            .or_else(|| self.vaapi_device.clone())
-            .unwrap_or_else(|| "No VAAPI GPU".to_string())
+    pub fn gpu_label_for(&self, backend: EncodeBackend) -> String {
+        match backend {
+            EncodeBackend::FfmpegNvenc => self
+                .nvenc_gpu_name
+                .clone()
+                .unwrap_or_else(|| "No NVIDIA GPU".to_string()),
+            EncodeBackend::FfmpegVaapi => self
+                .vaapi_gpu_name
+                .clone()
+                .or_else(|| self.vaapi_device.clone())
+                .unwrap_or_else(|| "No VAAPI GPU".to_string()),
+            _ => self.any_gpu_badge().unwrap_or_else(|| "CPU Only".to_string()),
+        }
+    }
+
+    pub fn any_gpu_badge(&self) -> Option<String> {
+        match (&self.vaapi_gpu_name, &self.nvenc_gpu_name) {
+            (Some(v), Some(n)) => Some(format!("{v} + {n}")),
+            (Some(v), None) => Some(format!("{v} (VAAPI)")),
+            (None, Some(n)) => Some(format!("{n} (NVENC)")),
+            (None, None) => self
+                .vaapi_device
+                .as_ref()
+                .map(|d| format!("VAAPI ({d})")),
+        }
     }
 }
 
@@ -851,6 +938,47 @@ pub fn detect_vaapi_gpu(ffmpeg_cmd: Option<&[String]>) -> (Option<String>, Optio
     }
 
     (Some(dev), gpu_name)
+}
+
+pub fn detect_nvenc_gpu(ffmpeg_cmd: Option<&[String]>) -> Option<String> {
+    let ffmpeg = ffmpeg_cmd?;
+    let (prog, prefix) = ffmpeg.split_first()?;
+
+    let has_nvenc = Command::new(prog)
+        .args(prefix)
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("hevc_nvenc")
+        });
+    if !has_nvenc {
+        return None;
+    }
+
+    for smi_cmd in [
+        vec!["nvidia-smi".to_string()],
+        vec!["distrobox-host-exec".to_string(), "nvidia-smi".to_string()],
+    ] {
+        if let Some((sp, spre)) = smi_cmd.split_first() {
+            if let Ok(out) = Command::new(sp)
+                .args(spre)
+                .args(["--query-gpu=name", "--format=csv,noheader"])
+                .output()
+            {
+                if out.status.success() {
+                    if let Some(first) = String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty())
+                    {
+                        return Some(first.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    None
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
@@ -1299,85 +1427,133 @@ pub fn build_ffmpeg_args(
 
     let depth = cfg.effective_bit_depth();
 
-    if is_vaapi {
-        let upload_fmt = match depth {
-            BitDepth::Bit8 => "nv12",
-            BitDepth::Bit10 => "p010",
-        };
-        let vf = if cfg.decomb {
-            format!("yadif=mode=send_frame:parity=auto:deint=interlaced,format={upload_fmt},hwupload")
-        } else {
-            format!("format={upload_fmt},hwupload")
-        };
-        args.extend([
-            "-vf".to_string(),
-            vf,
-            "-c:v".to_string(),
-            cfg.ffmpeg_encoder().to_string(),
-            "-rc_mode".to_string(),
-            "CQP".to_string(),
-        ]);
-
-        let q_int = cfg.rf.round() as i32;
-        if cfg.target_codec == TargetCodec::Av1 {
-            args.extend(["-global_quality".to_string(), q_int.to_string()]);
-        } else {
-            args.extend(["-qp".to_string(), q_int.to_string()]);
-        }
-
-        if cfg.target_codec == TargetCodec::Hevc {
-            args.extend(["-bf".to_string(), "2".to_string()]);
-        }
-
-        if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
-            args.extend(["-profile:v".to_string(), profile.to_string()]);
-        }
-    } else {
-        // FFmpeg CPU backend: libx264, libx265, libsvtav1
-        let pix_fmt = match depth {
-            BitDepth::Bit8 => "yuv420p",
-            BitDepth::Bit10 => "yuv420p10le",
-        };
-        if cfg.decomb {
+    match cfg.backend {
+        EncodeBackend::FfmpegVaapi => {
+            let upload_fmt = match depth {
+                BitDepth::Bit8 => "nv12",
+                BitDepth::Bit10 => "p010",
+            };
+            let vf = if cfg.decomb {
+                format!(
+                    "yadif=mode=send_frame:parity=auto:deint=interlaced,format={upload_fmt},hwupload"
+                )
+            } else {
+                format!("format={upload_fmt},hwupload")
+            };
             args.extend([
                 "-vf".to_string(),
-                "yadif=mode=send_frame:parity=auto:deint=interlaced".to_string(),
+                vf,
+                "-c:v".to_string(),
+                cfg.ffmpeg_encoder().to_string(),
+                "-rc_mode".to_string(),
+                "CQP".to_string(),
             ]);
-        }
-        let crf_str = if (cfg.rf - cfg.rf.round()).abs() < 0.01 {
-            format!("{:.0}", cfg.rf)
-        } else {
-            format!("{:.1}", cfg.rf)
-        };
-        args.extend([
-            "-c:v".to_string(),
-            cfg.ffmpeg_encoder().to_string(),
-            "-pix_fmt".to_string(),
-            pix_fmt.to_string(),
-            "-crf".to_string(),
-            crf_str,
-            "-preset".to_string(),
-            cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
-        ]);
 
-        if cfg.target_codec != TargetCodec::Av1 {
-            if let Some(tune) = cfg.tune.cli_value() {
-                if cfg.target_codec.tune_options().contains(&cfg.tune) {
-                    args.extend(["-tune".to_string(), tune.to_string()]);
-                }
+            let q_int = cfg.rf.round() as i32;
+            if cfg.target_codec == TargetCodec::Av1 {
+                args.extend(["-global_quality".to_string(), q_int.to_string()]);
+            } else {
+                args.extend(["-qp".to_string(), q_int.to_string()]);
             }
+
+            if cfg.target_codec == TargetCodec::Hevc {
+                args.extend(["-bf".to_string(), "2".to_string()]);
+            }
+
             if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
                 args.extend(["-profile:v".to_string(), profile.to_string()]);
             }
         }
-
-        if let Some(encopts) = cfg.effective_encopts() {
-            let param_flag = match cfg.target_codec {
-                TargetCodec::H264 => "-x264-params",
-                TargetCodec::Hevc => "-x265-params",
-                TargetCodec::Av1 => "-svtav1-params",
+        EncodeBackend::FfmpegNvenc => {
+            // NVIDIA NVENC GPU backend: h264_nvenc (8-bit), hevc_nvenc (8/10-bit), av1_nvenc (8/10-bit)
+            let pix_fmt = match depth {
+                BitDepth::Bit8 => "yuv420p",
+                BitDepth::Bit10 => "p010le",
             };
-            args.extend([param_flag.to_string(), encopts]);
+            if cfg.decomb {
+                args.extend([
+                    "-vf".to_string(),
+                    "yadif=mode=send_frame:parity=auto:deint=interlaced".to_string(),
+                ]);
+            }
+            let cq_int = cfg.rf.round() as i32;
+            let nv_preset = ConvertConfig::nvenc_preset_cli(cfg.preset);
+            args.extend([
+                "-c:v".to_string(),
+                cfg.ffmpeg_encoder().to_string(),
+                "-pix_fmt".to_string(),
+                pix_fmt.to_string(),
+                "-preset".to_string(),
+                nv_preset.to_string(),
+                "-tune".to_string(),
+                "hq".to_string(),
+                "-rc".to_string(),
+                "vbr".to_string(),
+                "-cq".to_string(),
+                cq_int.to_string(),
+                "-b:v".to_string(),
+                "0".to_string(),
+                "-spatial-aq".to_string(),
+                "1".to_string(),
+            ]);
+
+            if matches!(cfg.preset, EncoderPreset::Slow | EncoderPreset::Slower) {
+                args.extend(["-multipass".to_string(), "qres".to_string()]);
+            }
+
+            if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
+                args.extend(["-profile:v".to_string(), profile.to_string()]);
+            } else if cfg.target_codec == TargetCodec::Hevc && depth == BitDepth::Bit10 {
+                args.extend(["-profile:v".to_string(), "main10".to_string()]);
+            }
+        }
+        EncodeBackend::FfmpegCpu | EncodeBackend::HandBrakeCpu => {
+            // FFmpeg CPU backend: libx264, libx265, libsvtav1
+            let pix_fmt = match depth {
+                BitDepth::Bit8 => "yuv420p",
+                BitDepth::Bit10 => "yuv420p10le",
+            };
+            if cfg.decomb {
+                args.extend([
+                    "-vf".to_string(),
+                    "yadif=mode=send_frame:parity=auto:deint=interlaced".to_string(),
+                ]);
+            }
+            let crf_str = if (cfg.rf - cfg.rf.round()).abs() < 0.01 {
+                format!("{:.0}", cfg.rf)
+            } else {
+                format!("{:.1}", cfg.rf)
+            };
+            args.extend([
+                "-c:v".to_string(),
+                cfg.ffmpeg_encoder().to_string(),
+                "-pix_fmt".to_string(),
+                pix_fmt.to_string(),
+                "-crf".to_string(),
+                crf_str,
+                "-preset".to_string(),
+                cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
+            ]);
+
+            if cfg.target_codec != TargetCodec::Av1 {
+                if let Some(tune) = cfg.tune.cli_value() {
+                    if cfg.target_codec.tune_options().contains(&cfg.tune) {
+                        args.extend(["-tune".to_string(), tune.to_string()]);
+                    }
+                }
+                if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
+                    args.extend(["-profile:v".to_string(), profile.to_string()]);
+                }
+            }
+
+            if let Some(encopts) = cfg.effective_encopts() {
+                let param_flag = match cfg.target_codec {
+                    TargetCodec::H264 => "-x264-params",
+                    TargetCodec::Hevc => "-x265-params",
+                    TargetCodec::Av1 => "-svtav1-params",
+                };
+                args.extend([param_flag.to_string(), encopts]);
+            }
         }
     }
 
@@ -1439,14 +1615,16 @@ pub fn build_encode_preview(cfg: &ConvertConfig, vaapi_device: Option<&str>) -> 
             Path::new("<staging>"),
             cfg,
         ),
-        EncodeBackend::FfmpegCpu | EncodeBackend::FfmpegVaapi => build_ffmpeg_args(
-            &["ffmpeg".to_string()],
-            Path::new("<input>"),
-            Path::new(&sample_out),
-            vaapi_device,
-            cfg,
-            false,
-        ),
+        EncodeBackend::FfmpegCpu | EncodeBackend::FfmpegVaapi | EncodeBackend::FfmpegNvenc => {
+            build_ffmpeg_args(
+                &["ffmpeg".to_string()],
+                Path::new("<input>"),
+                Path::new(&sample_out),
+                vaapi_device,
+                cfg,
+                false,
+            )
+        }
     };
     args.join(" ")
 }
@@ -2373,6 +2551,52 @@ mod tests {
         assert!(av1_args.contains(&"film-grain=8:enable-overlays=1".to_string()));
         assert!(av1_args.contains(&"opus".to_string()));
         assert!(av1_args.contains(&"--hdr-dynamic-metadata".to_string()));
+
+        // NVIDIA NVENC HEVC 10-bit & AV1 10-bit arg generation
+        let nv_hevc_cfg = ConvertConfig {
+            backend: EncodeBackend::FfmpegNvenc,
+            target_codec: TargetCodec::Hevc,
+            bit_depth: BitDepth::Bit10,
+            rf: 26.0,
+            preset: EncoderPreset::Slow,
+            ..ConvertConfig::default()
+        };
+        let nv_hevc_args = build_ffmpeg_args(
+            &["ffmpeg".to_string()],
+            Path::new("/tmp/in.mkv"),
+            Path::new("/tmp/out.mkv"),
+            None,
+            &nv_hevc_cfg,
+            false,
+        );
+        assert!(nv_hevc_args.contains(&"hevc_nvenc".to_string()));
+        assert!(nv_hevc_args.contains(&"p010le".to_string()));
+        assert!(nv_hevc_args.contains(&"p6".to_string()));
+        assert!(nv_hevc_args.contains(&"main10".to_string()));
+        assert!(nv_hevc_args.contains(&"qres".to_string()));
+        assert!(nv_hevc_args.contains(&"-cq".to_string()));
+        assert!(nv_hevc_args.contains(&"26".to_string()));
+
+        let nv_av1_cfg = ConvertConfig {
+            backend: EncodeBackend::FfmpegNvenc,
+            target_codec: TargetCodec::Av1,
+            bit_depth: BitDepth::Bit10,
+            rf: 30.0,
+            preset: EncoderPreset::Medium,
+            ..ConvertConfig::default()
+        };
+        let nv_av1_args = build_ffmpeg_args(
+            &["ffmpeg".to_string()],
+            Path::new("/tmp/in.mkv"),
+            Path::new("/tmp/out.mkv"),
+            None,
+            &nv_av1_cfg,
+            false,
+        );
+        assert!(nv_av1_args.contains(&"av1_nvenc".to_string()));
+        assert!(nv_av1_args.contains(&"p010le".to_string()));
+        assert!(nv_av1_args.contains(&"p5".to_string()));
+        assert!(nv_av1_args.contains(&"30".to_string()));
     }
 
     #[test]

@@ -93,8 +93,10 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
     let backend_ready = s.tools.supports_backend(backend);
     let target_codec = s.config.target_codec;
     let status_badge_text = match (backend, backend_ready) {
-        (EncodeBackend::FfmpegVaapi, true) => "GPU Ready",
+        (EncodeBackend::FfmpegVaapi, true) => "VAAPI OK",
         (EncodeBackend::FfmpegVaapi, false) => "No VAAPI",
+        (EncodeBackend::FfmpegNvenc, true) => "NVENC OK",
+        (EncodeBackend::FfmpegNvenc, false) => "No NVENC",
         (EncodeBackend::FfmpegCpu, true) => "FFmpeg OK",
         (EncodeBackend::FfmpegCpu, false) => "No FFmpeg",
         (EncodeBackend::HandBrakeCpu, true) => "HB Ready",
@@ -189,11 +191,12 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 ),
         );
 
-    // Encoder Backend (HandBrake CPU, FFmpeg CPU, FFmpeg GPU VAAPI)
+    // Encoder Backend (HandBrake CPU, FFmpeg CPU, AMD/Intel VAAPI GPU, NVIDIA NVENC GPU)
     let backend_idx = match backend {
         EncodeBackend::HandBrakeCpu => 0,
         EncodeBackend::FfmpegCpu => 1,
         EncodeBackend::FfmpegVaapi => 2,
+        EncodeBackend::FfmpegNvenc => 3,
     };
     let backend_section = col()
         .w_full()
@@ -206,14 +209,18 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .child(text("Encoder Engine").font(type_::LABEL).color(pal.t.text))
                 .child(
                     text(if backend.is_gpu() {
-                        s.tools.gpu_label()
+                        s.tools.gpu_label_for(backend)
                     } else {
                         backend.long_label().to_string()
                     })
                     .truncate()
                     .font(CAPTION_FONT)
                     .color(if backend.is_gpu() {
-                        pal.success
+                        if backend_ready {
+                            pal.success
+                        } else {
+                            pal.danger
+                        }
                     } else {
                         pal.accent
                     }),
@@ -225,6 +232,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                     EncodeBackend::HandBrakeCpu.label(),
                     EncodeBackend::FfmpegCpu.label(),
                     EncodeBackend::FfmpegVaapi.label(),
+                    EncodeBackend::FfmpegNvenc.label(),
                 ],
                 Some(backend_idx),
             )
@@ -233,6 +241,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 s.set_backend(match idx {
                     1 => EncodeBackend::FfmpegCpu,
                     2 => EncodeBackend::FfmpegVaapi,
+                    3 => EncodeBackend::FfmpegNvenc,
                     _ => EncodeBackend::HandBrakeCpu,
                 });
             })
@@ -277,13 +286,22 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .child(
             text(match (backend, target_codec) {
                 (EncodeBackend::FfmpegVaapi, TargetCodec::H264) => {
-                    "RX GPU VAAPI H.264 (8-bit nv12) — ultra-fast hardware encode."
+                    "VAAPI GPU H.264 (8-bit nv12) — ultra-fast AMD/Intel hardware encode."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc) => {
-                    "RX GPU VAAPI HEVC (10-bit Main10 p010) — blazing fast hardware encode."
+                    "VAAPI GPU HEVC (10-bit Main10 p010) — blazing fast AMD/Intel hardware encode."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => {
-                    "RX GPU VAAPI AV1 (10-bit p010) — ultra-fast hardware AV1 compression."
+                    "VAAPI GPU AV1 (10-bit p010) — ultra-fast AMD/Intel hardware AV1."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::H264) => {
+                    "NVIDIA NVENC H.264 (8-bit, VBR CQ + Spatial AQ)."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc) => {
+                    "NVIDIA NVENC HEVC (10-bit Main10, VBR CQ + Spatial AQ)."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => {
+                    "NVIDIA NVENC AV1 (10-bit, RTX 40/50 series, VBR CQ + Spatial AQ)."
                 }
                 (_, TargetCodec::H264) => "Universal playback compatibility (x264 8-bit).",
                 (_, TargetCodec::Hevc) => "Strong compression & wide modern support (x265 10-bit).",
@@ -419,7 +437,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         EncoderPreset::Medium => 1,
         EncoderPreset::Slow | EncoderPreset::Slower => 2,
     };
-    let preset_labels = target_codec.quick_preset_labels();
+    let preset_labels = s.config.quick_preset_labels();
     let preset_section = col()
         .w_full()
         .gap(space::S2)
@@ -429,12 +447,16 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text(format!("{} Preset", target_codec.label()))
-                        .font(type_::LABEL)
-                        .color(pal.t.text),
+                    text(if backend == EncodeBackend::FfmpegNvenc {
+                        "NVENC Preset".to_string()
+                    } else {
+                        format!("{} Preset", target_codec.label())
+                    })
+                    .font(type_::LABEL)
+                    .color(pal.t.text),
                 )
                 .child(
-                    text(target_codec.preset_cli_value(s.config.preset))
+                    text(s.config.preset_summary())
                         .font(CAPTION_FONT)
                         .color(pal.t.text_secondary),
                 ),
@@ -445,7 +467,13 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .on_pick(|s: &mut AppState, idx, _| {
                     s.set_preset(match idx {
                         0 => EncoderPreset::Fast,
-                        2 => EncoderPreset::Slow,
+                        2 => {
+                            if s.config.backend == EncodeBackend::FfmpegNvenc {
+                                EncoderPreset::Slower
+                            } else {
+                                EncoderPreset::Slow
+                            }
+                        }
                         _ => EncoderPreset::Medium,
                     });
                 })
@@ -541,7 +569,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .child(verify_section)
         .child(Divider::horizontal().build(kit))
         .child(quality_section);
-    if !backend.is_gpu() {
+    if backend.has_speed_presets() {
         scroll_body = scroll_body.child(preset_section);
     }
     scroll_body = scroll_body
@@ -1125,6 +1153,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         EncodeBackend::HandBrakeCpu => 0,
         EncodeBackend::FfmpegCpu => 1,
         EncodeBackend::FfmpegVaapi => 2,
+        EncodeBackend::FfmpegNvenc => 3,
     };
     let codec_idx = match codec {
         TargetCodec::H264 => 0,
@@ -1140,6 +1169,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         ContainerFormat::Mkv => 0,
         ContainerFormat::Mp4 => 1,
     };
+    let gpu_badge_opt = s.tools.any_gpu_badge();
 
     let format_card = col()
         .w_full()
@@ -1159,12 +1189,11 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                         .color(pal.t.text),
                 )
                 .child(
-                    Badge::new(if s.tools.vaapi_device.is_some() {
-                        format!("GPU: {}", s.tools.gpu_label())
-                    } else {
-                        "CPU Only".to_string()
+                    Badge::new(match &gpu_badge_opt {
+                        Some(label) => format!("GPU: {label}"),
+                        None => "CPU Only".to_string(),
                     })
-                    .variant(if s.tools.vaapi_device.is_some() {
+                    .variant(if gpu_badge_opt.is_some() {
                         BadgeVariant::Success
                     } else {
                         BadgeVariant::Subtle
@@ -1187,6 +1216,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                             EncodeBackend::HandBrakeCpu.long_label(),
                             EncodeBackend::FfmpegCpu.long_label(),
                             EncodeBackend::FfmpegVaapi.long_label(),
+                            EncodeBackend::FfmpegNvenc.long_label(),
                         ],
                         Some(backend_idx),
                     )
@@ -1195,6 +1225,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                         s.set_backend(match idx {
                             1 => EncodeBackend::FfmpegCpu,
                             2 => EncodeBackend::FfmpegVaapi,
+                            3 => EncodeBackend::FfmpegNvenc,
                             _ => EncodeBackend::HandBrakeCpu,
                         });
                     })
@@ -1282,19 +1313,34 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .child(
             text(match (backend, codec, eff_depth) {
                 (EncodeBackend::FfmpegVaapi, TargetCodec::H264, _) => {
-                    "VAAPI GPU h264_vaapi (nv12 8-bit): hardware-accelerated H.264 on your RX 9070 XT."
+                    "AMD/Intel VAAPI h264_vaapi (nv12 8-bit): hardware-accelerated H.264."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc, BitDepth::Bit10) => {
-                    "VAAPI GPU hevc_vaapi (p010 10-bit Main10 + B-frames): 5-15x faster than CPU with 10-bit precision."
+                    "AMD/Intel VAAPI hevc_vaapi (p010 10-bit Main10 + B-frames): 5-15x faster than CPU with 10-bit precision."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc, BitDepth::Bit8) => {
-                    "VAAPI GPU hevc_vaapi (nv12 8-bit Main + B-frames): ultra-fast SDR hardware HEVC."
+                    "AMD/Intel VAAPI hevc_vaapi (nv12 8-bit Main + B-frames): ultra-fast SDR hardware HEVC."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Av1, BitDepth::Bit10) => {
-                    "VAAPI GPU av1_vaapi (p010 10-bit): RDNA 4 hardware AV1 encoding (~400+ fps) using global_quality."
+                    "AMD/Intel VAAPI av1_vaapi (p010 10-bit): hardware AV1 encoding using global_quality."
                 }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::Av1, BitDepth::Bit8) => {
-                    "VAAPI GPU av1_vaapi (nv12 8-bit): RDNA 4 hardware AV1 SDR encoding using global_quality."
+                    "AMD/Intel VAAPI av1_vaapi (nv12 8-bit): hardware AV1 SDR encoding using global_quality."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::H264, _) => {
+                    "NVIDIA NVENC h264_nvenc (8-bit, VBR CQ + Spatial AQ + HQ tune): ultra-fast GeForce/RTX H.264."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc, BitDepth::Bit10) => {
+                    "NVIDIA NVENC hevc_nvenc (p010le 10-bit Main10, VBR CQ + Spatial AQ): fast high-quality GeForce/RTX HEVC."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc, BitDepth::Bit8) => {
+                    "NVIDIA NVENC hevc_nvenc (8-bit, VBR CQ + Spatial AQ): fast SDR GeForce/RTX HEVC."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Av1, BitDepth::Bit10) => {
+                    "NVIDIA NVENC av1_nvenc (p010le 10-bit, VBR CQ + Spatial AQ): hardware AV1 on RTX 40/50 series GPUs."
+                }
+                (EncodeBackend::FfmpegNvenc, TargetCodec::Av1, BitDepth::Bit8) => {
+                    "NVIDIA NVENC av1_nvenc (8-bit, VBR CQ + Spatial AQ): hardware SDR AV1 on RTX 40/50 series GPUs."
                 }
                 (_, TargetCodec::H264, BitDepth::Bit8) => {
                     "x264 8-bit: maximum device/hardware compatibility across TVs, consoles, and browsers."
@@ -1326,7 +1372,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .iter()
         .position(|&p| p == cfg.preset)
         .unwrap_or(3);
-    let full_preset_labels = codec.full_preset_labels();
+    let full_preset_labels = cfg.full_preset_labels();
     let q_range = cfg.quality_slider_range();
     let q_min = *q_range.start();
     let q_max = *q_range.end();
@@ -1345,10 +1391,12 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text(if backend.is_gpu() {
-                        format!("Hardware CQP Quality ({q_metric})")
-                    } else {
-                        format!("Constant Quality ({q_metric}) & Encoder Speed")
+                    text(match backend {
+                        EncodeBackend::FfmpegVaapi => format!("Hardware CQP Quality ({q_metric})"),
+                        EncodeBackend::FfmpegNvenc => {
+                            format!("NVIDIA NVENC Constant Quality ({q_metric}) & Preset")
+                        }
+                        _ => format!("Constant Quality ({q_metric}) & Encoder Speed"),
                     })
                     .font(type_::LABEL)
                     .color(pal.t.text),
@@ -1373,7 +1421,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .build(kit),
         );
 
-    if backend.is_gpu() {
+    if backend == EncodeBackend::FfmpegVaapi {
         let dev_str = s
             .tools
             .vaapi_device
@@ -1386,7 +1434,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         };
         quality_card = quality_card.child(
             text(format!(
-                "VAAPI hardware VCN silicon runs at full fixed-function speed · Device: {dev_str} · Surface: {upload_fmt}"
+                "VAAPI hardware silicon runs at full fixed-function speed · Device: {dev_str} · Surface: {upload_fmt}"
             ))
             .w_full()
             .wrap()
@@ -1409,17 +1457,18 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                         .justify_between()
                         .center_y()
                         .child(
-                            text(format!("{} Speed / Compression Preset", codec.label()))
-                                .font(CAPTION_FONT)
-                                .color(pal.t.text_secondary),
+                            text(if backend == EncodeBackend::FfmpegNvenc {
+                                "NVIDIA NVENC Speed / Quality Preset (p1–p7)".to_string()
+                            } else {
+                                format!("{} Speed / Compression Preset", codec.label())
+                            })
+                            .font(CAPTION_FONT)
+                            .color(pal.t.text_secondary),
                         )
                         .child(
-                            text(format!(
-                                "{preset_flag} {}",
-                                codec.preset_cli_value(cfg.preset)
-                            ))
-                            .font(MONO_FONT)
-                            .color(pal.accent),
+                            text(format!("{preset_flag} {}", cfg.preset_summary()))
+                                .font(MONO_FONT)
+                                .color(pal.accent),
                         ),
                 )
                 .child(
@@ -1434,6 +1483,25 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                         .key("enc-full-preset-segment"),
                 ),
         );
+        if backend == EncodeBackend::FfmpegNvenc {
+            let nv_info = match &s.tools.nvenc_gpu_name {
+                Some(name) => format!(
+                    "Detected {name} · VBR CQ + HQ tune + Spatial AQ enabled (p6/p7 adds quarter-res multipass)"
+                ),
+                None => "No NVIDIA GPU detected via nvidia-smi on this host (preview only — select HandBrake, FFmpeg CPU, or VAAPI on AMD/Intel systems)".to_string(),
+            };
+            quality_card = quality_card.child(
+                text(nv_info)
+                    .w_full()
+                    .wrap()
+                    .font(CAPTION_FONT)
+                    .color(if s.tools.nvenc_gpu_name.is_some() {
+                        pal.success
+                    } else {
+                        pal.warning
+                    }),
+            );
+        }
     }
 
     // Card 3: Codec-Specific Tuning (Tune, Profile, AV1 Film Grain, HDR & Decomb)

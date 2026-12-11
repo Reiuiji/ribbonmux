@@ -1,6 +1,6 @@
 # RibbonMux — Video Converter
 
-A native Rust desktop application built with [Rune](https://github.com/anomalyco/rune) (`rune` + `rune-kit`) that analyzes video libraries, batch-converts media to **H.264**, **HEVC**, or **AV1** via **HandBrakeCLI (CPU)**, **FFmpeg (CPU)**, or **FFmpeg GPU (VAAPI)** (including AMD Radeon RX 9070 XT 10-bit HEVC & AV1 hardware encoding), verifies every output (including multi-audio & multi-subtitle stream counts and deep decode checks) before touching or deleting originals, and generates before-vs-after storage savings reports.
+A native Rust desktop application built with [Rune](https://github.com/anomalyco/rune) (`rune` + `rune-kit`) that analyzes video libraries, batch-converts media to **H.264**, **HEVC**, or **AV1** via **HandBrakeCLI (CPU)**, **FFmpeg (CPU)**, **AMD/Intel GPU (VAAPI)**, or **NVIDIA GPU (NVENC)**, verifies every output (including multi-audio & multi-subtitle stream counts and deep decode checks) before touching or deleting originals, and generates before-vs-after storage savings reports.
 
 Licensed under the [MIT License](LICENSE).
 
@@ -8,10 +8,11 @@ Licensed under the [MIT License](LICENSE).
 
 ## Features
 
-- **Selectable Encoder Backends (`HandBrake` | `FFmpeg CPU` | `GPU (VAAPI)`):**
+- **Selectable Encoder Backends (`HandBrake (CPU)` | `FFmpeg (CPU)` | `AMD/Intel (VAAPI)` | `NVIDIA (NVENC)`):**
   - **HandBrakeCLI (CPU):** Archival quality `x264` / `x265_10bit` / `svt_av1_10bit` with automatic audio copy fallback, soft subtitles, comb-detect/decomb, and HDR dynamic metadata.
   - **FFmpeg (CPU):** Native host `libx264` / `libx265` / `libsvtav1` without Flatpak sandboxing, streaming live `%`, FPS, and ETA via `-progress pipe:1`.
-  - **FFmpeg GPU (VAAPI):** Hardware-accelerated `h264_vaapi` (8-bit `nv12`), `hevc_vaapi` (8-bit & 10-bit `p010` Main10 + B-frames), and `av1_vaapi` (8-bit & 10-bit `p010`) on `/dev/dri/renderD128` (auto-detects your GPU via `vainfo`, e.g., AMD Radeon RX 9070 XT). Automatically adapts quality controls (`QP` 16–38 for H.264/HEVC; `global_quality` 60–200 for AV1).
+  - **AMD / Intel GPU (VAAPI):** Hardware-accelerated `h264_vaapi` (8-bit `nv12`), `hevc_vaapi` (8-bit & 10-bit `p010` Main10 + B-frames), and `av1_vaapi` (8-bit & 10-bit `p010`) on `/dev/dri/renderD128` (auto-detects your GPU via `vainfo`, e.g., AMD Radeon RX 9070 XT). Automatically adapts quality controls (`QP` 16–38 for H.264/HEVC; `global_quality` 60–200 for AV1).
+  - **NVIDIA GPU (NVENC):** Hardware-accelerated `h264_nvenc` (8-bit), `hevc_nvenc` (8-bit & 10-bit `p010le` Main10), and `av1_nvenc` (8-bit & 10-bit `p010le` on RTX 40/50 series) using VBR constant quality (`-rc vbr -cq <N> -b:v 0`), `-tune hq`, `-spatial-aq 1`, `p1`–`p7` presets (with quarter-res multipass on `p6`/`p7`), and automatic GPU detection via `nvidia-smi`.
 
 - **Dedicated Encoding Options Tab (`H.264` | `HEVC` | `AV1`):**
   - **Bit Depth (`8-bit` / `10-bit`):** Selectable per codec (`x264`/`x264_10bit`, `x265`/`x265_10bit`, `svt_av1`/`svt_av1_10bit`).

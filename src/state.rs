@@ -135,6 +135,7 @@ impl Default for AppState {
                 ffmpeg: None,
                 vaapi_device: None,
                 vaapi_gpu_name: None,
+                nvenc_gpu_name: None,
             },
             target_input: TextEdit::default(),
             extra_encopts_input: TextEdit::default(),
@@ -194,7 +195,13 @@ impl AppState {
                 .unwrap_or_else(|| "Not found".into())
         ));
         if let Some(ref dev) = s.tools.vaapi_device {
-            s.log(format!("GPU VAAPI: {} ({dev})", s.tools.gpu_label()));
+            s.log(format!(
+                "GPU VAAPI: {} ({dev})",
+                s.tools.gpu_label_for(EncodeBackend::FfmpegVaapi)
+            ));
+        }
+        if let Some(ref nv) = s.tools.nvenc_gpu_name {
+            s.log(format!("GPU NVENC: {nv}"));
         }
         s
     }
@@ -212,6 +219,7 @@ impl AppState {
             ffmpeg: Some(vec!["ffmpeg".into()]),
             vaapi_device: Some("/dev/dri/renderD128".into()),
             vaapi_gpu_name: Some("AMD Radeon RX 9070 XT".into()),
+            nvenc_gpu_name: Some("NVIDIA GeForce RTX 4080".into()),
         };
         s.target_input = TextEdit::new("/media/TV-Shows");
         s.resolved_root = Some(PathBuf::from("/media/TV-Shows"));
@@ -423,13 +431,13 @@ impl AppState {
         if self.config.backend == backend {
             return;
         }
-        let was_gpu = self.config.backend.is_gpu();
+        let prev = self.config.backend;
         self.config.backend = backend;
-        if was_gpu != backend.is_gpu() {
+        if prev.is_gpu() || backend.is_gpu() {
             self.config.rf =
                 ConvertConfig::default_quality_for(backend, self.config.target_codec);
         }
-        if backend == EncodeBackend::FfmpegVaapi && self.config.target_codec == TargetCodec::H264 {
+        if backend.is_gpu() && self.config.target_codec == TargetCodec::H264 {
             self.config.bit_depth = BitDepth::Bit8;
         }
     }
@@ -439,9 +447,7 @@ impl AppState {
             return;
         }
         self.config.target_codec = codec;
-        self.config.bit_depth = if self.config.backend == EncodeBackend::FfmpegVaapi
-            && codec == TargetCodec::H264
-        {
+        self.config.bit_depth = if self.config.backend.is_gpu() && codec == TargetCodec::H264 {
             BitDepth::Bit8
         } else {
             codec.default_bit_depth()
@@ -515,8 +521,7 @@ impl AppState {
     pub fn reset_codec_defaults(&mut self) {
         let codec = self.config.target_codec;
         let backend = self.config.backend;
-        self.config.bit_depth = if backend == EncodeBackend::FfmpegVaapi && codec == TargetCodec::H264
-        {
+        self.config.bit_depth = if backend.is_gpu() && codec == TargetCodec::H264 {
             BitDepth::Bit8
         } else {
             codec.default_bit_depth()
@@ -775,6 +780,9 @@ impl AppState {
                 EncodeBackend::FfmpegVaapi => {
                     "VAAPI GPU encoding requires ffmpeg with VAAPI support and /dev/dri/renderD128."
                 }
+                EncodeBackend::FfmpegNvenc => {
+                    "NVIDIA NVENC encoding requires an NVIDIA GPU (nvidia-smi) and ffmpeg built with NVENC."
+                }
             };
             self.set_banner(true, msg);
             return;
@@ -1019,7 +1027,9 @@ impl AppState {
                         }
                         None => Err("HandBrakeCLI not available".to_string()),
                     },
-                    EncodeBackend::FfmpegCpu | EncodeBackend::FfmpegVaapi => {
+                    EncodeBackend::FfmpegCpu
+                    | EncodeBackend::FfmpegVaapi
+                    | EncodeBackend::FfmpegNvenc => {
                         match tools.ffmpeg.as_deref() {
                             Some(ffmpeg_cmd) => {
                                 let full_cmd = build_ffmpeg_args(
