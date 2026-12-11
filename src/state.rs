@@ -6,10 +6,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, ColorScheme, TextEdit};
+use serde::{Deserialize, Serialize};
 
 use crate::media::{
     AudioMode, BitDepth, ContainerFormat, ConvertConfig, EncodeBackend, EncoderPreset,
@@ -106,8 +107,51 @@ pub struct SavingsSummary {
     pub savings_pct: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppearancePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl From<ColorScheme> for AppearancePref {
+    fn from(s: ColorScheme) -> Self {
+        match s {
+            ColorScheme::System => Self::System,
+            ColorScheme::Light => Self::Light,
+            ColorScheme::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<AppearancePref> for ColorScheme {
+    fn from(p: AppearancePref) -> Self {
+        match p {
+            AppearancePref::System => Self::System,
+            AppearancePref::Light => Self::Light,
+            AppearancePref::Dark => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersistedSettings {
+    pub target_dir: String,
+    pub config: ConvertConfig,
+    pub appearance: AppearancePref,
+}
+
+pub fn load_saved_appearance() -> ColorScheme {
+    load_settings_from_path(&settings_path())
+        .map(|s| ColorScheme::from(s.appearance))
+        .unwrap_or(ColorScheme::System)
+}
+
 pub struct AppState {
     pub app_handle: Option<AppHandle<AppState>>,
+    pub persist_enabled: bool,
     pub tools: ToolChain,
     pub target_input: TextEdit,
     pub extra_encopts_input: TextEdit,
@@ -132,6 +176,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             app_handle: None,
+            persist_enabled: false,
             tools: ToolChain {
                 handbrake: None,
                 ffprobe: None,
@@ -173,6 +218,7 @@ impl AppState {
 
         let mut s = Self {
             app_handle: app_handle.clone(),
+            persist_enabled: true,
             tools,
             history_records,
             ..Self::default()
@@ -196,12 +242,34 @@ impl AppState {
             });
         }
 
-        if let Ok(home) = std::env::var("HOME") {
-            let videos = PathBuf::from(&home).join("Videos");
-            if videos.is_dir() {
-                s.target_input = TextEdit::new(videos.display().to_string());
-            } else {
-                s.target_input = TextEdit::new(home);
+        // Restore previously saved settings (directory, codec, backend, quality, policy, theme)
+        let restored = load_settings_from_path(&settings_path());
+        if let Some(saved) = restored {
+            s.config = saved.config;
+            s.appearance = ColorScheme::from(saved.appearance);
+            if !s.config.extra_encopts.is_empty() {
+                s.extra_encopts_input = TextEdit::new(s.config.extra_encopts.clone());
+            }
+            if !saved.target_dir.trim().is_empty() {
+                s.target_input = TextEdit::new(saved.target_dir.clone());
+                if let Ok(resolved) = resolve_target_path(&saved.target_dir) {
+                    s.resolved_root = Some(resolved);
+                }
+            }
+            s.log(format!(
+                "Restored saved settings from {}",
+                settings_path().display()
+            ));
+        }
+
+        if s.target_input.text.trim().is_empty() {
+            if let Ok(home) = std::env::var("HOME") {
+                let videos = PathBuf::from(&home).join("Videos");
+                if videos.is_dir() {
+                    s.target_input = TextEdit::new(videos.display().to_string());
+                } else {
+                    s.target_input = TextEdit::new(home);
+                }
             }
         }
 
@@ -356,6 +424,30 @@ impl AppState {
         };
         self.target_input = TextEdit::new(dir.display().to_string());
         self.resolved_root = Some(dir);
+        self.persist_settings();
+    }
+
+    pub fn set_appearance(&mut self, scheme: ColorScheme) {
+        self.appearance = scheme;
+        self.persist_settings();
+    }
+
+    pub fn snapshot_settings(&self) -> PersistedSettings {
+        PersistedSettings {
+            target_dir: self.target_input.text.trim().to_string(),
+            config: self.effective_config(),
+            appearance: AppearancePref::from(self.appearance),
+        }
+    }
+
+    pub fn persist_settings(&self) {
+        if !self.persist_enabled {
+            return;
+        }
+        let snap = self.snapshot_settings();
+        std::thread::spawn(move || {
+            let _ = save_settings_to_path(&settings_path(), &snap);
+        });
     }
 
     pub fn selected_convertible_count(&self) -> usize {
@@ -469,6 +561,7 @@ impl AppState {
         if backend.is_gpu() && self.config.target_codec == TargetCodec::H264 {
             self.config.bit_depth = BitDepth::Bit8;
         }
+        self.persist_settings();
     }
 
     pub fn set_target_codec(&mut self, codec: TargetCodec) {
@@ -504,6 +597,7 @@ impl AppState {
                 }
             }
         }
+        self.persist_settings();
     }
 
     pub fn set_bit_depth(&mut self, depth: BitDepth) {
@@ -513,38 +607,47 @@ impl AppState {
         if !valid_profiles.iter().any(|(p, _)| *p == self.config.profile) {
             self.config.profile = EncoderProfile::Auto;
         }
+        self.persist_settings();
     }
 
     pub fn set_container(&mut self, container: ContainerFormat) {
         self.config.container = container;
+        self.persist_settings();
     }
 
     pub fn set_tune(&mut self, tune: EncoderTune) {
         self.config.tune = tune;
+        self.persist_settings();
     }
 
     pub fn set_profile(&mut self, profile: EncoderProfile) {
         self.config.profile = profile;
+        self.persist_settings();
     }
 
     pub fn set_av1_film_grain(&mut self, grain: u8) {
         self.config.av1_film_grain = grain;
+        self.persist_settings();
     }
 
     pub fn set_audio_mode(&mut self, mode: AudioMode) {
         self.config.audio_mode = mode;
+        self.persist_settings();
     }
 
     pub fn set_subtitle_mode(&mut self, mode: SubtitleMode) {
         self.config.subtitle_mode = mode;
+        self.persist_settings();
     }
 
     pub fn toggle_decomb(&mut self) {
         self.config.decomb = !self.config.decomb;
+        self.persist_settings();
     }
 
     pub fn toggle_preserve_hdr(&mut self) {
         self.config.preserve_hdr = !self.config.preserve_hdr;
+        self.persist_settings();
     }
 
     pub fn reset_codec_defaults(&mut self) {
@@ -567,6 +670,7 @@ impl AppState {
         self.config.preserve_hdr = true;
         self.config.extra_encopts.clear();
         self.extra_encopts_input = TextEdit::default();
+        self.persist_settings();
         self.set_banner(
             false,
             format!(
@@ -587,24 +691,34 @@ impl AppState {
         self.config.rf = (rf * 2.0).round() / 2.0;
     }
 
+    pub fn set_rf_and_persist(&mut self, rf: f32) {
+        self.set_rf(rf);
+        self.persist_settings();
+    }
+
     pub fn set_preset(&mut self, preset: EncoderPreset) {
         self.config.preset = preset;
+        self.persist_settings();
     }
 
     pub fn set_original_policy(&mut self, policy: OriginalPolicy) {
         self.config.original_policy = policy;
+        self.persist_settings();
     }
 
     pub fn set_verify_mode(&mut self, mode: VerifyMode) {
         self.config.verify_mode = mode;
+        self.persist_settings();
     }
 
     pub fn set_min_savings(&mut self, pct: f32) {
         self.config.min_savings_pct = pct;
+        self.persist_settings();
     }
 
     pub fn toggle_auto_crop(&mut self) {
         self.config.auto_crop = !self.config.auto_crop;
+        self.persist_settings();
     }
 
     pub fn toggle_force_reencode(&mut self) {
@@ -615,6 +729,7 @@ impl AppState {
                 item.selected = force;
             }
         }
+        self.persist_settings();
     }
 
     pub fn request_stop(&mut self) {
@@ -650,6 +765,7 @@ impl AppState {
         };
 
         self.resolved_root = Some(root.clone());
+        self.persist_settings();
         self.items.clear();
         self.session_records.clear();
         self.status_banner = None;
@@ -873,6 +989,7 @@ impl AppState {
 
         let tools = self.tools.clone();
         let cfg = self.effective_config();
+        self.persist_settings();
         let stop_flag = self.stop_flag.clone();
         let active_child = self.active_child.clone();
         stop_flag.store(false, Ordering::Relaxed);
@@ -1407,6 +1524,45 @@ fn probe_single_item(
     }
 }
 
+fn config_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("ribbonmux");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".config").join("ribbonmux")
+}
+
+fn settings_path() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+fn settings_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn load_settings_from_path(path: &Path) -> Option<PersistedSettings> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_settings_to_path(path: &Path, settings: &PersistedSettings) -> Result<(), String> {
+    let _guard = settings_write_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("Failed serializing settings: {e}"))?;
+    fs::write(&tmp, json.as_bytes()).map_err(|e| format!("Failed writing settings tmp: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Failed committing settings: {e}"))
+}
+
 fn state_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home)
@@ -1440,4 +1596,74 @@ fn save_history(records: &[HistoryRecord]) -> Result<(), String> {
         .map_err(|e| format!("Failed serializing history: {e}"))?;
     fs::write(&tmp, json.as_bytes()).map_err(|e| format!("Failed writing history tmp: {e}"))?;
     fs::rename(&tmp, history_path()).map_err(|e| format!("Failed committing history: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persisted_settings_round_trip_and_partial_json_defaults() {
+        let base = std::env::temp_dir().join(format!(
+            "ribbonmux_settings_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let path = base.join("settings.json");
+
+        let mut cfg = ConvertConfig::default();
+        cfg.backend = EncodeBackend::FfmpegVaapi;
+        cfg.target_codec = TargetCodec::Av1;
+        cfg.bit_depth = BitDepth::Bit10;
+        cfg.container = ContainerFormat::Mp4;
+        cfg.rf = 135.0;
+        cfg.preset = EncoderPreset::Slow;
+        cfg.original_policy = OriginalPolicy::DeleteAfterVerify;
+        cfg.verify_mode = VerifyMode::StandardProbe;
+        cfg.audio_mode = AudioMode::Opus128;
+        cfg.subtitle_mode = SubtitleMode::Drop;
+        cfg.min_savings_pct = 5.0;
+        cfg.auto_crop = true;
+        cfg.force_reencode = true;
+        cfg.extra_encopts = "enable-overlays=1".to_string();
+
+        let saved = PersistedSettings {
+            target_dir: "/mnt/nas/Movies".to_string(),
+            config: cfg,
+            appearance: AppearancePref::Dark,
+        };
+        save_settings_to_path(&path, &saved).expect("save settings");
+
+        let loaded = load_settings_from_path(&path).expect("load settings");
+        assert_eq!(loaded.target_dir, "/mnt/nas/Movies");
+        assert_eq!(loaded.appearance, AppearancePref::Dark);
+        assert_eq!(loaded.config.backend, EncodeBackend::FfmpegVaapi);
+        assert_eq!(loaded.config.target_codec, TargetCodec::Av1);
+        assert_eq!(loaded.config.bit_depth, BitDepth::Bit10);
+        assert_eq!(loaded.config.container, ContainerFormat::Mp4);
+        assert!((loaded.config.rf - 135.0).abs() < 0.01);
+        assert_eq!(loaded.config.preset, EncoderPreset::Slow);
+        assert_eq!(loaded.config.original_policy, OriginalPolicy::DeleteAfterVerify);
+        assert_eq!(loaded.config.verify_mode, VerifyMode::StandardProbe);
+        assert_eq!(loaded.config.audio_mode, AudioMode::Opus128);
+        assert_eq!(loaded.config.subtitle_mode, SubtitleMode::Drop);
+        assert_eq!(loaded.config.extra_encopts, "enable-overlays=1");
+        assert!(loaded.config.auto_crop);
+        assert!(loaded.config.force_reencode);
+
+        // Partial/legacy JSON missing newer fields must still deserialize cleanly with defaults
+        let partial_path = base.join("partial.json");
+        fs::write(
+            &partial_path,
+            r#"{"target_dir": "/media/Shows", "config": {"target_codec": "Av1"}}"#,
+        )
+        .unwrap();
+        let partial = load_settings_from_path(&partial_path).expect("load partial");
+        assert_eq!(partial.target_dir, "/media/Shows");
+        assert_eq!(partial.config.target_codec, TargetCodec::Av1);
+        assert_eq!(partial.config.backend, EncodeBackend::HandBrakeCpu);
+        assert_eq!(partial.appearance, AppearancePref::System);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

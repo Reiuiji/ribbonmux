@@ -433,7 +433,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .on_pick(move |s: &mut AppState, idx, _| {
                     let choices = s.config.quality_choices();
                     if let Some(&q) = choices.get(idx) {
-                        s.set_rf(q);
+                        s.set_rf_and_persist(q);
                     }
                 })
                 .build(kit)
@@ -605,12 +605,13 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                     SegmentedControl::new(&["Auto", "Light", "Dark"], Some(scheme_idx))
                         .fit()
                         .on_pick(|s: &mut AppState, idx, tx| {
-                            s.appearance = match idx {
+                            let scheme = match idx {
                                 1 => ColorScheme::Light,
                                 2 => ColorScheme::Dark,
                                 _ => ColorScheme::System,
                             };
-                            tx.set_color_scheme(s.appearance);
+                            s.set_appearance(scheme);
+                            tx.set_color_scheme(scheme);
                         })
                         .build(kit),
                 ),
@@ -1428,7 +1429,12 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .value_text(format!("{q_metric} {:.1}", cfg.rf))
                 .disabled(busy)
                 .fill()
-                .on_change(|s: &mut AppState, val, _| s.set_rf(val))
+                .on_change(|s: &mut AppState, val, done| {
+                    s.set_rf(val);
+                    if done {
+                        s.persist_settings();
+                    }
+                })
                 .build(kit),
         );
 

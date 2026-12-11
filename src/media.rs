@@ -448,6 +448,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ConvertConfig {
     #[serde(default)]
     pub backend: EncodeBackend,

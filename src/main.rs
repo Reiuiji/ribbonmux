@@ -58,7 +58,7 @@ fn main() {
     };
 
     rune::set_app_id("dev.reiuiji.ribbonmux");
-    let app = App::new(spec).color_scheme(ColorScheme::System);
+    let app = App::new(spec).color_scheme(state::load_saved_appearance());
     let handle = app.handle();
     app.init(move || AppState::load_live(Some(handle)))
         .on_open_files(|s, files, _| {

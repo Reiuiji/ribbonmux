@@ -154,6 +154,7 @@ No original file is ever overwritten or deleted unless **every** check passes in
 
 | Path | Purpose |
 | --- | --- |
+| `~/.config/ribbonmux/settings.json` | Saved user preferences (last directory, encoder engine, codec, quality, preset, verification, policy, and theme) |
 | `~/.cache/ribbonmux/work_<pid>/` | Temporary local staging directory (cleaned up automatically after each batch) |
 | `~/.local/state/ribbonmux/history.json` | Persistent lifetime conversion & byte-savings history |
 | `~/.local/state/ribbonmux/logs/<backend>_<ts>.log` | Detailed HandBrakeCLI / FFmpeg stderr logs for each run |
