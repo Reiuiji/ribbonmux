@@ -1425,6 +1425,11 @@ pub fn build_ffmpeg_args(
         "0".to_string(),
     ]);
 
+    if cfg.container == ContainerFormat::Mkv {
+        // Preserve original VFR / 23.976fps MKV timestamps without CFR frame duplication
+        args.extend(["-fps_mode".to_string(), "passthrough".to_string()]);
+    }
+
     let depth = cfg.effective_bit_depth();
 
     match cfg.backend {
@@ -2057,6 +2062,24 @@ pub fn verify_output(
     )
 }
 
+fn filter_real_decode_errors(stderr: &str) -> String {
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            if line.is_empty() {
+                return false;
+            }
+            // Ignore benign timestamp-quantization warnings emitted only by FFmpeg's null muxer
+            // after input seeking (-ss) on 1ms-timebase MKV/VFR streams when the decoder exited 0.
+            let is_null_muxer_dts = line.starts_with("[null @")
+                && line.contains("non monotonically increasing dts to muxer");
+            !is_null_muxer_dts
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn verify_decode_with_ffmpeg(
     tools: &ToolChain,
     out_path: &Path,
@@ -2082,7 +2105,7 @@ fn verify_decode_with_ffmpeg(
     for (start_sec, span) in &checkpoints {
         let mut cmd = Command::new(prog);
         cmd.args(prefix);
-        cmd.args(["-v", "error", "-xerror"]);
+        cmd.args(["-v", "error", "-xerror", "-err_detect", "explode"]);
         if *start_sec > 0.0 {
             cmd.args(["-ss", &format!("{start_sec:.2}")]);
         }
@@ -2090,14 +2113,19 @@ fn verify_decode_with_ffmpeg(
         if let Some(t) = span {
             cmd.args(["-t", &format!("{t:.1}")]);
         }
-        cmd.args(["-map", "0:v:0", "-f", "null", "-"]);
+        cmd.args(["-map", "0:v:0", "-fps_mode", "passthrough", "-f", "null", "-"]);
 
         let out = cmd
             .output()
             .map_err(|e| format!("Failed spawning ffmpeg decode check: {e}"))?;
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if !out.status.success() || !stderr.is_empty() {
-            let excerpt: String = stderr.chars().take(240).collect();
+        let raw_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let real_errors = if out.status.success() {
+            filter_real_decode_errors(&raw_stderr)
+        } else {
+            raw_stderr
+        };
+        if !out.status.success() || !real_errors.is_empty() {
+            let excerpt: String = real_errors.chars().take(240).collect();
             return Err(format!(
                 "decode error at {start_sec:.0}s (exit {}): {}",
                 out.status,
@@ -2597,6 +2625,16 @@ mod tests {
         assert!(nv_av1_args.contains(&"p010le".to_string()));
         assert!(nv_av1_args.contains(&"p5".to_string()));
         assert!(nv_av1_args.contains(&"30".to_string()));
+    }
+
+    #[test]
+    fn filters_benign_null_muxer_dts_warnings_but_catches_real_decode_errors() {
+        let benign = "[null @ 0x5578c9fdbcc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2\n[null @ 0x5578c9fdbcc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 5 >= 5\n";
+        assert!(filter_real_decode_errors(benign).is_empty());
+
+        let real = "[null @ 0x5578c9fdbcc0] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 2 >= 2\n[hevc @ 0x5578c9fdb000] CABAC_MAX_BIN : 7\n";
+        let filtered = filter_real_decode_errors(real);
+        assert!(filtered.contains("[hevc @"));
     }
 
     #[test]
