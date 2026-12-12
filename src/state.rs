@@ -1,7 +1,7 @@
 //! Application state, background scan/conversion workers, cancellation controls,
 //! and persistent lifetime savings history.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -14,12 +14,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::media::{
     AudioMode, BitDepth, ContainerFormat, ConvertConfig, EncodeBackend, EncoderPreset,
-    EncoderProfile, EncoderTune, HistoryRecord, OriginalPolicy, ProbeInfo, SubtitleMode,
-    TargetCodec, ToolChain, VerifyMode, VerifyOutcome, build_ffmpeg_args, build_handbrake_args,
-    copy_with_verify, discover_videos, ffprobe_file, format_bytes, format_bytes_signed,
-    format_duration, generate_csv_report, generate_markdown_report, resolve_target_path,
-    run_ffmpeg_with_progress, run_handbrake_with_progress, safe_finalize_output,
-    unix_timestamp_now, verify_output,
+    EncoderProfile, EncoderTune, HistoryRecord, MountInfo, OriginalPolicy, ProbeInfo, StagingMode,
+    SubtitleMode, TargetCodec, ToolChain, VerifyMode, VerifyOutcome, build_ffmpeg_args,
+    build_handbrake_args, copy_with_verify, detect_mount_info, discover_videos, ffprobe_file,
+    format_bytes, format_bytes_signed, format_duration, generate_csv_report,
+    generate_markdown_report, in_place_temp_path, resolve_target_path, run_ffmpeg_with_progress,
+    run_handbrake_with_progress, safe_finalize_output, should_use_in_place, unix_timestamp_now,
+    verify_output,
 };
 use crate::stats::{SystemStats, TelemetryReader};
 
@@ -149,6 +150,27 @@ pub fn load_saved_appearance() -> ColorScheme {
         .unwrap_or(ColorScheme::System)
 }
 
+#[derive(Debug, Clone)]
+pub enum TreeRow {
+    Dir {
+        key: String,
+        name: String,
+        depth: usize,
+        expanded: bool,
+        total_files: usize,
+        convertible_files: usize,
+        selected_convertible: usize,
+        already_files: usize,
+        converted_files: usize,
+        total_bytes: u64,
+    },
+    File {
+        item_idx: usize,
+        depth: usize,
+        file_name: String,
+    },
+}
+
 pub struct AppState {
     pub app_handle: Option<AppHandle<AppState>>,
     pub persist_enabled: bool,
@@ -156,10 +178,12 @@ pub struct AppState {
     pub target_input: TextEdit,
     pub extra_encopts_input: TextEdit,
     pub resolved_root: Option<PathBuf>,
+    pub resolved_mount: Option<MountInfo>,
     pub config: ConvertConfig,
     pub tab: ActiveTab,
     pub appearance: ColorScheme,
     pub items: Vec<MediaItem>,
+    pub collapsed_dirs: HashSet<String>,
     pub active_job: Option<ActiveJob>,
     pub stop_flag: Arc<AtomicBool>,
     pub active_child: Arc<Mutex<Option<Child>>>,
@@ -188,10 +212,12 @@ impl Default for AppState {
             target_input: TextEdit::default(),
             extra_encopts_input: TextEdit::default(),
             resolved_root: None,
+            resolved_mount: None,
             config: ConvertConfig::default(),
             tab: ActiveTab::Queue,
             appearance: ColorScheme::System,
             items: Vec::new(),
+            collapsed_dirs: HashSet::new(),
             active_job: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             active_child: Arc::new(Mutex::new(None)),
@@ -253,6 +279,7 @@ impl AppState {
             if !saved.target_dir.trim().is_empty() {
                 s.target_input = TextEdit::new(saved.target_dir.clone());
                 if let Ok(resolved) = resolve_target_path(&saved.target_dir) {
+                    s.resolved_mount = Some(detect_mount_info(&resolved));
                     s.resolved_root = Some(resolved);
                 }
             }
@@ -319,10 +346,14 @@ impl AppState {
         };
         s.target_input = TextEdit::new("/media/TV-Shows");
         s.resolved_root = Some(PathBuf::from("/media/TV-Shows"));
+        s.resolved_mount = Some(MountInfo {
+            fstype: "btrfs".into(),
+            is_local: true,
+        });
         s.items = vec![
             MediaItem {
-                path: PathBuf::from("/media/TV-Shows/Episode01.mkv"),
-                rel_path: "Episode01.mkv".into(),
+                path: PathBuf::from("/media/TV-Shows/Season 1/Episode01.mkv"),
+                rel_path: "Season 1/Episode01.mkv".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "h264".into(),
                     width: 1920,
@@ -345,8 +376,8 @@ impl AppState {
                 },
             },
             MediaItem {
-                path: PathBuf::from("/media/TV-Shows/Episode02.mp4"),
-                rel_path: "Episode02.mp4".into(),
+                path: PathBuf::from("/media/TV-Shows/Season 1/Episode02.mp4"),
+                rel_path: "Season 1/Episode02.mp4".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "h264".into(),
                     width: 1920,
@@ -361,8 +392,8 @@ impl AppState {
                 status: ItemStatus::Convertible,
             },
             MediaItem {
-                path: PathBuf::from("/media/TV-Shows/Episode03.mkv"),
-                rel_path: "Episode03.mkv".into(),
+                path: PathBuf::from("/media/TV-Shows/Season 2/Episode01.mkv"),
+                rel_path: "Season 2/Episode01.mkv".into(),
                 probe: Some(ProbeInfo {
                     video_codec: "hevc".into(),
                     width: 1920,
@@ -376,12 +407,28 @@ impl AppState {
                 selected: false,
                 status: ItemStatus::AlreadyEfficient,
             },
+            MediaItem {
+                path: PathBuf::from("/media/TV-Shows/Season 2/Episode02.mkv"),
+                rel_path: "Season 2/Episode02.mkv".into(),
+                probe: Some(ProbeInfo {
+                    video_codec: "h264".into(),
+                    width: 1920,
+                    height: 1080,
+                    duration_secs: 2740.0,
+                    audio_streams: 2,
+                    subtitle_streams: 2,
+                    size_bytes: 3_480_000_000,
+                    bit_rate: 10_100_000,
+                }),
+                selected: true,
+                status: ItemStatus::Convertible,
+            },
         ];
         s.session_records = vec![HistoryRecord {
             timestamp_unix: 1_765_400_000,
-            file_name: "Episode01.mkv".into(),
-            source_path: "/media/TV-Shows/Episode01.mkv".into(),
-            output_path: "/media/TV-Shows/Episode01.mkv".into(),
+            file_name: "Season 1/Episode01.mkv".into(),
+            source_path: "/media/TV-Shows/Season 1/Episode01.mkv".into(),
+            output_path: "/media/TV-Shows/Season 1/Episode01.mkv".into(),
             orig_codec: "h264".into(),
             target_codec: "hevc".into(),
             orig_bytes: 2_650_000_000,
@@ -423,8 +470,181 @@ impl AppState {
             path
         };
         self.target_input = TextEdit::new(dir.display().to_string());
+        self.resolved_mount = Some(detect_mount_info(&dir));
         self.resolved_root = Some(dir);
         self.persist_settings();
+    }
+
+    pub fn set_staging_mode(&mut self, mode: StagingMode) {
+        self.config.staging_mode = mode;
+        self.persist_settings();
+    }
+
+    pub fn effective_in_place_for_root(&self) -> bool {
+        match self.config.staging_mode {
+            StagingMode::InPlace => true,
+            StagingMode::LocalCache => false,
+            StagingMode::Auto => self
+                .resolved_mount
+                .as_ref()
+                .map(|m| m.is_local)
+                .unwrap_or(true),
+        }
+    }
+
+    pub fn has_subfolders(&self) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.rel_path.contains('/') || i.rel_path.contains('\\'))
+    }
+
+    pub fn toggle_dir_expand(&mut self, key: String) {
+        if !self.collapsed_dirs.remove(&key) {
+            self.collapsed_dirs.insert(key);
+        }
+    }
+
+    pub fn expand_all_dirs(&mut self) {
+        self.collapsed_dirs.clear();
+    }
+
+    pub fn collapse_all_dirs(&mut self) {
+        self.collapsed_dirs.clear();
+        for item in &self.items {
+            let norm = item.rel_path.replace('\\', "/");
+            let parts: Vec<&str> = norm.split('/').collect();
+            if parts.len() > 1 {
+                let mut prefix = String::new();
+                for seg in &parts[..parts.len() - 1] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(seg);
+                    self.collapsed_dirs.insert(prefix.clone());
+                }
+            }
+        }
+    }
+
+    pub fn toggle_dir_selection(&mut self, dir_key: &str) {
+        let force = self.config.force_reencode;
+        let prefix = format!("{dir_key}/");
+        let any_unselected = self.items.iter().any(|item| {
+            let norm = item.rel_path.replace('\\', "/");
+            norm.starts_with(&prefix) && item.status.is_queueable(force) && !item.selected
+        });
+        for item in &mut self.items {
+            let norm = item.rel_path.replace('\\', "/");
+            if norm.starts_with(&prefix) && item.status.is_queueable(force) {
+                item.selected = any_unselected;
+            }
+        }
+    }
+
+    pub fn build_queue_tree(&self) -> Vec<TreeRow> {
+        #[derive(Default)]
+        struct DirAgg {
+            total_files: usize,
+            convertible_files: usize,
+            selected_convertible: usize,
+            already_files: usize,
+            converted_files: usize,
+            total_bytes: u64,
+            child_dirs: BTreeMap<String, String>,
+            direct_files: Vec<(usize, String)>,
+        }
+
+        let force = self.config.force_reencode;
+        let mut dirs: BTreeMap<String, DirAgg> = BTreeMap::new();
+        dirs.insert(String::new(), DirAgg::default());
+
+        for (idx, item) in self.items.iter().enumerate() {
+            let norm = item.rel_path.replace('\\', "/");
+            let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+            let file_name = parts.last().copied().unwrap_or(norm.as_str()).to_string();
+            let queueable = item.status.is_queueable(force);
+            let is_already = matches!(item.status, ItemStatus::AlreadyEfficient);
+            let is_converted = matches!(item.status, ItemStatus::Converted { .. });
+            let sz = item.orig_bytes();
+
+            let mut cur_key = String::new();
+            for seg in &parts[..parts.len().saturating_sub(1)] {
+                let next_key = if cur_key.is_empty() {
+                    (*seg).to_string()
+                } else {
+                    format!("{cur_key}/{seg}")
+                };
+                dirs.entry(cur_key.clone())
+                    .or_default()
+                    .child_dirs
+                    .insert((*seg).to_string(), next_key.clone());
+                let agg = dirs.entry(next_key.clone()).or_default();
+                agg.total_files += 1;
+                agg.total_bytes += sz;
+                if queueable {
+                    agg.convertible_files += 1;
+                    if item.selected {
+                        agg.selected_convertible += 1;
+                    }
+                }
+                if is_already {
+                    agg.already_files += 1;
+                }
+                if is_converted {
+                    agg.converted_files += 1;
+                }
+                cur_key = next_key;
+            }
+
+            dirs.entry(cur_key)
+                .or_default()
+                .direct_files
+                .push((idx, file_name));
+        }
+
+        fn emit(
+            dir_key: &str,
+            depth: usize,
+            dirs: &BTreeMap<String, DirAgg>,
+            collapsed: &HashSet<String>,
+            out: &mut Vec<TreeRow>,
+        ) {
+            let Some(node) = dirs.get(dir_key) else {
+                return;
+            };
+            for (name, child_key) in &node.child_dirs {
+                let Some(cagg) = dirs.get(child_key) else {
+                    continue;
+                };
+                let expanded = !collapsed.contains(child_key);
+                out.push(TreeRow::Dir {
+                    key: child_key.clone(),
+                    name: name.clone(),
+                    depth,
+                    expanded,
+                    total_files: cagg.total_files,
+                    convertible_files: cagg.convertible_files,
+                    selected_convertible: cagg.selected_convertible,
+                    already_files: cagg.already_files,
+                    converted_files: cagg.converted_files,
+                    total_bytes: cagg.total_bytes,
+                });
+                if expanded {
+                    emit(child_key, depth + 1, dirs, collapsed, out);
+                }
+            }
+            for (idx, fname) in &node.direct_files {
+                out.push(TreeRow::File {
+                    item_idx: *idx,
+                    depth,
+                    file_name: fname.clone(),
+                });
+            }
+        }
+
+        let mut rows = Vec::with_capacity(self.items.len() + dirs.len());
+        emit("", 0, &dirs, &self.collapsed_dirs, &mut rows);
+        rows
     }
 
     pub fn set_appearance(&mut self, scheme: ColorScheme) {
@@ -764,7 +984,9 @@ impl AppState {
             return;
         };
 
+        self.resolved_mount = Some(detect_mount_info(&root));
         self.resolved_root = Some(root.clone());
+        self.collapsed_dirs.clear();
         self.persist_settings();
         self.items.clear();
         self.session_records.clear();
@@ -1060,52 +1282,97 @@ impl AppState {
                 }
 
                 let t0 = Instant::now();
-                let ext = orig_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("mkv");
-                let local_in = work_dir.join(format!("input.{ext}"));
-                let local_out = work_dir.join(format!("output.{}", cfg.container.extension()));
-                let _ = fs::remove_file(&local_in);
-                let _ = fs::remove_file(&local_out);
+                let use_in_place = should_use_in_place(cfg.staging_mode, &orig_path);
 
-                // Phase 1: Stage locally
-                let rel_ui = rel_path.clone();
-                let orig_codec_ui = orig_probe.video_codec.clone();
-                let _ = handle.update(move |s, tx| {
-                    if let Some(it) = s.items.get_mut(item_idx) {
-                        it.status = ItemStatus::Staging;
-                    }
-                    if let Some(ref mut job) = s.active_job {
-                        job.phase_label = "Staging".into();
-                        job.current_file = rel_ui.clone();
-                        job.done_count = pos;
-                        job.total_count = total;
-                        job.file_pct = 0.0;
-                        job.detail = format!("Copying locally ({}/{total})", pos + 1);
-                    }
-                    s.log(format!(
-                        "[{}/{total}] Staging {} ({}, {})",
-                        pos + 1,
-                        rel_ui,
-                        orig_codec_ui,
-                        format_bytes(orig_probe.size_bytes)
-                    ));
-                    tx.instant();
-                });
-
-                if let Err(err) = copy_with_verify(&orig_path, &local_in) {
+                let (encode_in, encode_out, staged_in_cleanup, hb_fs_dir) = if use_in_place {
+                    let temp_out = match in_place_temp_path(&orig_path, cfg.container) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            mark_failed(&handle, item_idx, &rel_path, err);
+                            continue;
+                        }
+                    };
+                    let _ = fs::remove_file(&temp_out);
+                    let parent_dir = orig_path
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| work_dir.clone());
+                    let rel_ui = rel_path.clone();
+                    let orig_codec_ui = orig_probe.video_codec.clone();
+                    let _ = handle.update(move |s, tx| {
+                        if let Some(ref mut job) = s.active_job {
+                            job.done_count = pos;
+                            job.total_count = total;
+                            job.current_file = rel_ui.clone();
+                        }
+                        s.log(format!(
+                            "[{}/{total}] In-place direct encode: {} ({}, {}) — skipping staging copy",
+                            pos + 1,
+                            rel_ui,
+                            orig_codec_ui,
+                            format_bytes(orig_probe.size_bytes)
+                        ));
+                        tx.instant();
+                    });
+                    (orig_path.clone(), temp_out, None, parent_dir)
+                } else {
+                    let ext = orig_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("mkv");
+                    let local_in = work_dir.join(format!("input.{ext}"));
+                    let local_out =
+                        work_dir.join(format!("output.{}", cfg.container.extension()));
                     let _ = fs::remove_file(&local_in);
-                    mark_failed(&handle, item_idx, &rel_path, err);
-                    continue;
-                }
+                    let _ = fs::remove_file(&local_out);
 
-                if stop_flag.load(Ordering::Relaxed) {
-                    let _ = fs::remove_file(&local_in);
-                    break;
-                }
+                    // Phase 1: Stage locally
+                    let rel_ui = rel_path.clone();
+                    let orig_codec_ui = orig_probe.video_codec.clone();
+                    let _ = handle.update(move |s, tx| {
+                        if let Some(it) = s.items.get_mut(item_idx) {
+                            it.status = ItemStatus::Staging;
+                        }
+                        if let Some(ref mut job) = s.active_job {
+                            job.phase_label = "Staging".into();
+                            job.current_file = rel_ui.clone();
+                            job.done_count = pos;
+                            job.total_count = total;
+                            job.file_pct = 0.0;
+                            job.detail = format!("Copying locally ({}/{total})", pos + 1);
+                        }
+                        s.log(format!(
+                            "[{}/{total}] Staging {} ({}, {})",
+                            pos + 1,
+                            rel_ui,
+                            orig_codec_ui,
+                            format_bytes(orig_probe.size_bytes)
+                        ));
+                        tx.instant();
+                    });
 
-                // Phase 2: Encode via selected backend (HandBrakeCLI or FFmpeg CPU/VAAPI GPU)
+                    if let Err(err) = copy_with_verify(&orig_path, &local_in) {
+                        let _ = fs::remove_file(&local_in);
+                        mark_failed(&handle, item_idx, &rel_path, err);
+                        continue;
+                    }
+
+                    if stop_flag.load(Ordering::Relaxed) {
+                        let _ = fs::remove_file(&local_in);
+                        break;
+                    }
+
+                    (local_in.clone(), local_out, Some(local_in), work_dir.clone())
+                };
+
+                let cleanup_temps = |staged_in: &Option<PathBuf>, out_path: &Path| {
+                    if let Some(p) = staged_in {
+                        let _ = fs::remove_file(p);
+                    }
+                    let _ = fs::remove_file(out_path);
+                };
+
+                // Phase 2: Encode via selected backend (HandBrakeCLI or FFmpeg CPU/VAAPI/NVENC GPU)
                 let rel_ui = rel_path.clone();
                 let encoder_name = cfg.active_encoder_name();
                 let encoder_detail = cfg.encoder_detail();
@@ -1117,7 +1384,11 @@ impl AppState {
                         };
                     }
                     if let Some(ref mut job) = s.active_job {
-                        job.phase_label = "Encoding".into();
+                        job.phase_label = if use_in_place {
+                            "Encoding (In-Place)".into()
+                        } else {
+                            "Encoding".into()
+                        };
                         job.current_file = rel_ui;
                         job.file_pct = 0.0;
                         job.detail = format!("Encoding {encoder_detail}...");
@@ -1158,9 +1429,9 @@ impl AppState {
                         Some(hb_cmd) => {
                             let full_cmd = build_handbrake_args(
                                 hb_cmd,
-                                &local_in,
-                                &local_out,
-                                &work_dir,
+                                &encode_in,
+                                &encode_out,
+                                &hb_fs_dir,
                                 &cfg,
                             );
                             run_handbrake_with_progress(
@@ -1180,8 +1451,8 @@ impl AppState {
                             Some(ffmpeg_cmd) => {
                                 let full_cmd = build_ffmpeg_args(
                                     ffmpeg_cmd,
-                                    &local_in,
-                                    &local_out,
+                                    &encode_in,
+                                    &encode_out,
                                     tools.vaapi_device.as_deref(),
                                     &cfg,
                                     true,
@@ -1201,8 +1472,7 @@ impl AppState {
                 };
 
                 if stop_flag.load(Ordering::Relaxed) {
-                    let _ = fs::remove_file(&local_in);
-                    let _ = fs::remove_file(&local_out);
+                    cleanup_temps(&staged_in_cleanup, &encode_out);
                     let _ = handle.update(move |s, tx| {
                         if let Some(it) = s.items.get_mut(item_idx) {
                             it.status = ItemStatus::Convertible;
@@ -1215,8 +1485,7 @@ impl AppState {
                 match enc_res {
                     Ok(0) => {}
                     Ok(code) => {
-                        let _ = fs::remove_file(&local_in);
-                        let _ = fs::remove_file(&local_out);
+                        cleanup_temps(&staged_in_cleanup, &encode_out);
                         mark_failed(
                             &handle,
                             item_idx,
@@ -1230,8 +1499,7 @@ impl AppState {
                         continue;
                     }
                     Err(err) => {
-                        let _ = fs::remove_file(&local_in);
-                        let _ = fs::remove_file(&local_out);
+                        cleanup_temps(&staged_in_cleanup, &encode_out);
                         mark_failed(&handle, item_idx, &rel_path, err);
                         continue;
                     }
@@ -1254,7 +1522,7 @@ impl AppState {
                 let (verdict, out_probe_opt) = verify_output(
                     &tools,
                     &orig_probe,
-                    &local_out,
+                    &encode_out,
                     cfg.target_codec,
                     cfg.subtitle_mode,
                     cfg.min_savings_pct,
@@ -1264,8 +1532,7 @@ impl AppState {
                 let checks_summary = match verdict {
                     VerifyOutcome::Passed { checks, .. } => checks.join(" · "),
                     VerifyOutcome::SavingsTooSmall { reason, .. } => {
-                        let _ = fs::remove_file(&local_in);
-                        let _ = fs::remove_file(&local_out);
+                        cleanup_temps(&staged_in_cleanup, &encode_out);
                         let reason_log = reason.clone();
                         let rel_log = rel_path.clone();
                         let _ = handle.update(move |s, tx| {
@@ -1278,8 +1545,7 @@ impl AppState {
                         continue;
                     }
                     VerifyOutcome::Failed { reason } => {
-                        let _ = fs::remove_file(&local_in);
-                        let _ = fs::remove_file(&local_out);
+                        cleanup_temps(&staged_in_cleanup, &encode_out);
                         mark_failed(
                             &handle,
                             item_idx,
@@ -1291,8 +1557,7 @@ impl AppState {
                 };
 
                 let Some(out_probe) = out_probe_opt else {
-                    let _ = fs::remove_file(&local_in);
-                    let _ = fs::remove_file(&local_out);
+                    cleanup_temps(&staged_in_cleanup, &encode_out);
                     mark_failed(
                         &handle,
                         item_idx,
@@ -1302,19 +1567,25 @@ impl AppState {
                     continue;
                 };
 
-                // Phase 4: Safe copy-back & optional deletion of original
+                // Phase 4: Safe finalize (instant atomic rename if in-place, copy-back + verify if staged)
                 let _ = handle.update(move |s, tx| {
                     if let Some(it) = s.items.get_mut(item_idx) {
                         it.status = ItemStatus::Finalizing;
                     }
                     if let Some(ref mut job) = s.active_job {
                         job.phase_label = "Finalizing".into();
-                        job.detail = match cfg.original_policy {
-                            OriginalPolicy::KeepOriginal => {
-                                "Placing verified HEVC & keeping original...".into()
+                        job.detail = match (use_in_place, cfg.original_policy) {
+                            (true, OriginalPolicy::KeepOriginal) => {
+                                "Swapping verified output in-place & keeping original...".into()
                             }
-                            OriginalPolicy::DeleteAfterVerify => {
-                                "Placing verified HEVC & deleting verified original...".into()
+                            (true, OriginalPolicy::DeleteAfterVerify) => {
+                                "Swapping verified output in-place & deleting original...".into()
+                            }
+                            (false, OriginalPolicy::KeepOriginal) => {
+                                "Copying verified output & keeping original...".into()
+                            }
+                            (false, OriginalPolicy::DeleteAfterVerify) => {
+                                "Copying verified output & deleting verified original...".into()
                             }
                         };
                     }
@@ -1323,12 +1594,11 @@ impl AppState {
 
                 let finalize_res = safe_finalize_output(
                     &orig_path,
-                    &local_out,
+                    &encode_out,
                     cfg.container,
                     cfg.original_policy,
                 );
-                let _ = fs::remove_file(&local_in);
-                let _ = fs::remove_file(&local_out);
+                cleanup_temps(&staged_in_cleanup, &encode_out);
 
                 let (final_path, original_deleted) = match finalize_res {
                     Ok(pair) => pair,

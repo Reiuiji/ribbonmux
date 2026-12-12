@@ -29,6 +29,104 @@ pub const AUDIO_COPY_MASK: &str =
     "aac,ac3,eac3,truehd,dts,dtshd,mp2,mp3,opus,vorbis,flac,alac,pcm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StagingMode {
+    #[default]
+    Auto,
+    InPlace,
+    LocalCache,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountInfo {
+    pub fstype: String,
+    pub is_local: bool,
+}
+
+pub fn parse_mount_info_from_proc_mounts(proc_mounts: &str, target: &Path) -> MountInfo {
+    let target_str = target.to_string_lossy();
+    let mut best_len = 0usize;
+    let mut best_fs = String::from("local");
+
+    for line in proc_mounts.lines() {
+        let mut cols = line.split_whitespace();
+        let (Some(_src), Some(mnt_raw), Some(fstype)) = (cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        if fstype == "autofs" {
+            continue;
+        }
+        let mnt = mnt_raw.replace("\\040", " ");
+        let matches = if mnt == "/" {
+            target_str.starts_with('/')
+        } else {
+            target_str == mnt
+                || (target_str.starts_with(&mnt)
+                    && target_str.as_bytes().get(mnt.len()) == Some(&b'/'))
+        };
+        if matches && mnt.len() >= best_len {
+            best_len = mnt.len();
+            best_fs = fstype.to_string();
+        }
+    }
+
+    let lower = best_fs.to_ascii_lowercase();
+    let is_network = matches!(
+        lower.as_str(),
+        "cifs"
+            | "smb3"
+            | "smbfs"
+            | "nfs"
+            | "nfs4"
+            | "fuse.gvfsd-fuse"
+            | "fuse.kio-fuse"
+            | "fuse.sshfs"
+            | "fuse.rclone"
+            | "davfs"
+    );
+
+    MountInfo {
+        fstype: best_fs,
+        is_local: !is_network,
+    }
+}
+
+pub fn detect_mount_info(path: &Path) -> MountInfo {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+        parse_mount_info_from_proc_mounts(&mounts, &resolved)
+    } else {
+        MountInfo {
+            fstype: "local".to_string(),
+            is_local: true,
+        }
+    }
+}
+
+pub fn should_use_in_place(mode: StagingMode, path: &Path) -> bool {
+    match mode {
+        StagingMode::InPlace => true,
+        StagingMode::LocalCache => false,
+        StagingMode::Auto => detect_mount_info(path).is_local,
+    }
+}
+
+pub fn in_place_temp_path(
+    orig_path: &Path,
+    container: ContainerFormat,
+) -> Result<PathBuf, String> {
+    let parent = orig_path
+        .parent()
+        .ok_or_else(|| format!("Original file has no parent dir: {}", orig_path.display()))?;
+    let target_path = orig_path.with_extension(container.extension());
+    let target_name = target_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid target filename".to_string())?;
+    Ok(parent.join(format!(".hevc_tmp_{target_name}")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum OriginalPolicy {
     #[default]
     KeepOriginal,
@@ -476,6 +574,8 @@ pub struct ConvertConfig {
     pub preserve_hdr: bool,
     #[serde(default)]
     pub extra_encopts: String,
+    #[serde(default)]
+    pub staging_mode: StagingMode,
     pub original_policy: OriginalPolicy,
     pub verify_mode: VerifyMode,
     pub min_savings_pct: f32,
@@ -501,6 +601,7 @@ impl Default for ConvertConfig {
             decomb: true,
             preserve_hdr: true,
             extra_encopts: String::new(),
+            staging_mode: StagingMode::Auto,
             original_policy: OriginalPolicy::KeepOriginal,
             verify_mode: VerifyMode::DeepDecode,
             min_savings_pct: 10.0,
@@ -2179,9 +2280,6 @@ pub fn safe_finalize_output(
     container: ContainerFormat,
     policy: OriginalPolicy,
 ) -> Result<(PathBuf, bool), String> {
-    let parent = orig_path
-        .parent()
-        .ok_or_else(|| format!("Original file has no parent dir: {}", orig_path.display()))?;
     let target_path = orig_path.with_extension(container.extension());
     let same_path = target_path == orig_path;
 
@@ -2193,19 +2291,22 @@ pub fn safe_finalize_output(
         ));
     }
 
-    let target_name = target_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "Invalid target filename".to_string())?;
-    let temp_dest = parent.join(format!(".hevc_tmp_{target_name}"));
-    if temp_dest.exists() {
-        let _ = fs::remove_file(&temp_dest);
-    }
+    let temp_dest = in_place_temp_path(orig_path, container)?;
+    let already_in_place = local_out == temp_dest;
 
-    let copied_bytes = copy_with_verify(local_out, &temp_dest)?;
-    if copied_bytes == 0 {
+    let final_bytes = if already_in_place {
+        fs::metadata(&temp_dest)
+            .map_err(|e| format!("Cannot stat in-place output {}: {e}", temp_dest.display()))?
+            .len()
+    } else {
+        if temp_dest.exists() {
+            let _ = fs::remove_file(&temp_dest);
+        }
+        copy_with_verify(local_out, &temp_dest)?
+    };
+    if final_bytes == 0 {
         let _ = fs::remove_file(&temp_dest);
-        return Err("Destination copy ended up 0 bytes — aborting before touching original.".into());
+        return Err("Destination output ended up 0 bytes — aborting before touching original.".into());
     }
 
     // Preserve modified timestamp best-effort.
@@ -2494,7 +2595,46 @@ mod tests {
         assert_eq!(fs::read(&orig_mkv3).unwrap(), b"new-hevc-3");
         assert!(!base.join("clip3.mkv.hevc_bak").exists());
 
+        // Case 4: In-Place direct swap (local_out == .hevc_tmp_clip4.mkv, zero copy)
+        let orig_mkv4 = base.join("clip4.mkv");
+        let in_place_tmp = in_place_temp_path(&orig_mkv4, ContainerFormat::Mkv).unwrap();
+        fs::write(&orig_mkv4, b"original-mkv-4").unwrap();
+        fs::write(&in_place_tmp, b"in-place-hevc-4").unwrap();
+
+        let (final4, deleted4) = safe_finalize_output(
+            &orig_mkv4,
+            &in_place_tmp,
+            ContainerFormat::Mkv,
+            OriginalPolicy::DeleteAfterVerify,
+        )
+        .unwrap();
+        assert_eq!(final4, orig_mkv4);
+        assert!(deleted4);
+        assert!(!in_place_tmp.exists());
+        assert_eq!(fs::read(&orig_mkv4).unwrap(), b"in-place-hevc-4");
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_local_vs_network_mounts_from_proc_mounts() {
+        let sample = "\
+/dev/nvme0n1p3 /var/home btrfs rw,relatime 0 0\n\
+systemd-1 /var/mnt/holo/share autofs rw 0 0\n\
+//nas/Share /var/mnt/holo/share cifs rw,vers=3.1.1 0 0\n\
+gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\n";
+
+        let local = parse_mount_info_from_proc_mounts(sample, Path::new("/var/home/user/Videos"));
+        assert!(local.is_local);
+        assert_eq!(local.fstype, "btrfs");
+
+        let cifs = parse_mount_info_from_proc_mounts(sample, Path::new("/var/mnt/holo/share/TV"));
+        assert!(!cifs.is_local);
+        assert_eq!(cifs.fstype, "cifs");
+
+        let gvfs = parse_mount_info_from_proc_mounts(sample, Path::new("/run/user/1000/gvfs/smb"));
+        assert!(!gvfs.is_local);
+        assert_eq!(gvfs.fstype, "fuse.gvfsd-fuse");
     }
 
     #[test]

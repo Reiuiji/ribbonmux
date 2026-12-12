@@ -101,7 +101,32 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.tab, ActiveTab::Queue);
         assert!(rt.find("queue-tab").is_some());
+        assert!(rt.find("dir-row-Season 1").is_some());
+        assert!(rt.find("dir-row-Season 2").is_some());
         assert!(rt.find("media-row-0").is_some());
+
+        // Collapse Season 1 folder -> hides Season 1 children, keeps Season 2 visible
+        let (d1x, d1y) = rt.find("dir-toggle-Season 1").expect("Season 1 folder toggle");
+        rt.pointer_down(d1x, d1y);
+        rt.pointer_up(d1x, d1y);
+        rt.frame(0.0);
+        assert!(rt.find("media-row-0").is_none());
+        assert!(rt.find("media-row-1").is_none());
+        assert!(rt.find("media-row-2").is_some());
+
+        // Expand Season 1 back
+        let (d1x, d1y) = rt.find("dir-toggle-Season 1").expect("Season 1 folder toggle");
+        rt.pointer_down(d1x, d1y);
+        rt.pointer_up(d1x, d1y);
+        rt.frame(0.0);
+        assert!(rt.find("media-row-0").is_some());
+
+        // Switch Conversion I/O mode to In-Place
+        let (ipx, ipy) = find_by_label(&rt, "In-Place");
+        rt.pointer_down(ipx, ipy);
+        rt.pointer_up(ipx, ipy);
+        rt.frame(0.0);
+        assert_eq!(rt.state.config.staging_mode, crate::media::StagingMode::InPlace);
 
         // Switch to Savings Report tab
         let (rx, ry) = find_by_label(&rt, "Savings Report");

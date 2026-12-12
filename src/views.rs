@@ -3,8 +3,8 @@
 
 use rune::tok::{self, radius, space, type_};
 use rune::{
-    Color, ColorScheme, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row,
-    spacer, text,
+    Color, ColorScheme, Cursor, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el,
+    row, spacer, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, CalloutVariant, Checkbox, ControlSize,
@@ -13,10 +13,10 @@ use rune_kit::{
 
 use crate::media::{
     AudioMode, BitDepth, ContainerFormat, EncodeBackend, EncoderPreset, OriginalPolicy,
-    SubtitleMode, TargetCodec, VerifyMode, build_encode_preview, format_bytes, format_bytes_signed,
-    format_duration,
+    StagingMode, SubtitleMode, TargetCodec, VerifyMode, build_encode_preview, format_bytes,
+    format_bytes_signed, format_duration,
 };
-use crate::state::{ActiveJob, ActiveTab, AppState, ItemStatus, MediaItem};
+use crate::state::{ActiveJob, ActiveTab, AppState, ItemStatus, MediaItem, TreeRow};
 
 const SPACE_4: f32 = 16.0;
 const SPACE_5: f32 = 20.0;
@@ -363,6 +363,72 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         );
     }
 
+    // Staging / In-Place I/O mode
+    let staging_idx = match s.config.staging_mode {
+        StagingMode::Auto => 0,
+        StagingMode::InPlace => 1,
+        StagingMode::LocalCache => 2,
+    };
+    let eff_in_place = s.effective_in_place_for_root();
+    let mount_fs = s
+        .resolved_mount
+        .as_ref()
+        .map(|m| m.fstype.as_str())
+        .unwrap_or("local");
+    let staging_hint = match s.config.staging_mode {
+        StagingMode::Auto if eff_in_place => {
+            format!("Auto -> In-Place ({mount_fs}): zero staging copy, instant swap.")
+        }
+        StagingMode::Auto => {
+            format!("Auto -> Local Cache ({mount_fs}): stages locally first for network safety.")
+        }
+        StagingMode::InPlace => {
+            format!("Direct In-Place ({mount_fs}): skips copy to ~/.cache, encodes beside source.")
+        }
+        StagingMode::LocalCache => {
+            "Local Cache: always stages input/output in ~/.cache before swapping.".to_string()
+        }
+    };
+    let staging_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Conversion I/O").font(type_::LABEL).color(pal.t.text))
+                .child(
+                    text(if eff_in_place { "In-Place" } else { "Staged" })
+                        .font(CAPTION_FONT)
+                        .color(if eff_in_place {
+                            pal.success
+                        } else {
+                            pal.t.text_secondary
+                        }),
+                ),
+        )
+        .child(
+            SegmentedControl::new(&["Auto", "In-Place", "Cache"], Some(staging_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    s.set_staging_mode(match idx {
+                        1 => StagingMode::InPlace,
+                        2 => StagingMode::LocalCache,
+                        _ => StagingMode::Auto,
+                    });
+                })
+                .build(kit)
+                .key("staging-segment"),
+        )
+        .child(
+            text(staging_hint)
+                .w_full()
+                .wrap()
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        );
+
     // Verification mode
     let verify_idx = match s.config.verify_mode {
         VerifyMode::StandardProbe => 0,
@@ -575,6 +641,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .child(codec_section)
         .child(Divider::horizontal().build(kit))
         .child(policy_section)
+        .child(staging_section)
         .child(verify_section)
         .child(Divider::horizontal().build(kit))
         .child(quality_section);
@@ -904,11 +971,30 @@ fn queue_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         );
     }
 
-    // Codec summary pills + selection controls
+    // Codec summary pills + mount mode pill + tree/selection controls
     let target_codec = s.config.target_codec;
     let breakdown = s.codec_breakdown();
     let mut codec_row = row().gap(space::S2).center_y();
-    for (codec, count, bytes) in breakdown.into_iter().take(6) {
+    let eff_in_place = s.effective_in_place_for_root();
+    let mount_fs = s
+        .resolved_mount
+        .as_ref()
+        .map(|m| m.fstype.as_str())
+        .unwrap_or("local");
+    codec_row = codec_row.child(
+        Badge::new(if eff_in_place {
+            format!("In-Place ({mount_fs})")
+        } else {
+            format!("Staged ({mount_fs})")
+        })
+        .variant(if eff_in_place {
+            BadgeVariant::Success
+        } else {
+            BadgeVariant::Subtle
+        })
+        .build(kit),
+    );
+    for (codec, count, bytes) in breakdown.into_iter().take(4) {
         let variant = if target_codec.should_skip_codec(&codec) {
             BadgeVariant::Success
         } else {
@@ -921,44 +1007,104 @@ fn queue_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         );
     }
 
+    let mut right_actions = row().gap(space::S2).center_y();
+    if s.has_subfolders() {
+        right_actions = right_actions
+            .child(
+                Button::new("Expand All")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.expand_all_dirs())
+                    .build(kit)
+                    .key("expand-all-btn"),
+            )
+            .child(
+                Button::new("Collapse All")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut AppState| s.collapse_all_dirs())
+                    .build(kit)
+                    .key("collapse-all-btn"),
+            );
+    }
+    right_actions = right_actions
+        .child(
+            Button::new("Select Convertible")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(s.is_busy())
+                .on_press(|s: &mut AppState| s.select_all_convertible())
+                .build(kit),
+        )
+        .child(
+            Button::new("Clear")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(s.is_busy())
+                .on_press(|s: &mut AppState| s.select_none())
+                .build(kit),
+        );
+
     let toolbar = row()
         .w_full()
         .justify_between()
         .center_y()
         .gap(space::S2)
         .child(codec_row)
-        .child(
-            row()
-                .gap(space::S2)
-                .child(
-                    Button::new("Select Convertible")
-                        .variant(ButtonVariant::Outline)
-                        .control_size(ControlSize::Small)
-                        .disabled(s.is_busy())
-                        .on_press(|s: &mut AppState| s.select_all_convertible())
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Clear Selection")
-                        .variant(ButtonVariant::Outline)
-                        .control_size(ControlSize::Small)
-                        .disabled(s.is_busy())
-                        .on_press(|s: &mut AppState| s.select_none())
-                        .build(kit),
-                ),
-        );
+        .child(right_actions);
 
+    let tree_rows = s.build_queue_tree();
     let mut list = col().key("media-list").w_full().gap(space::S1);
-    for (idx, item) in s.items.iter().enumerate() {
-        list = list.child(media_row(
-            idx,
-            item,
-            target_codec,
-            s.config.force_reencode,
-            s.is_busy(),
-            kit,
-            pal,
-        ));
+    for trow in tree_rows {
+        match trow {
+            TreeRow::Dir {
+                key,
+                name,
+                depth,
+                expanded,
+                total_files,
+                convertible_files,
+                selected_convertible,
+                already_files,
+                converted_files,
+                total_bytes,
+            } => {
+                list = list.child(dir_row(
+                    key,
+                    name,
+                    depth,
+                    expanded,
+                    total_files,
+                    convertible_files,
+                    selected_convertible,
+                    already_files,
+                    converted_files,
+                    total_bytes,
+                    s.is_busy(),
+                    kit,
+                    pal,
+                ));
+            }
+            TreeRow::File {
+                item_idx,
+                depth,
+                file_name,
+            } => {
+                if let Some(item) = s.items.get(item_idx) {
+                    list = list.child(media_row(
+                        item_idx,
+                        item,
+                        &file_name,
+                        depth,
+                        target_codec,
+                        s.config.force_reencode,
+                        s.is_busy(),
+                        kit,
+                        pal,
+                    ));
+                }
+            }
+        }
     }
 
     root = root
@@ -972,9 +1118,112 @@ fn queue_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
     root
 }
 
+#[allow(clippy::too_many_arguments)]
+fn dir_row(
+    dir_key: String,
+    name: String,
+    depth: usize,
+    expanded: bool,
+    total_files: usize,
+    convertible_files: usize,
+    selected_convertible: usize,
+    already_files: usize,
+    converted_files: usize,
+    total_bytes: u64,
+    busy: bool,
+    kit: &Kit,
+    pal: Palette,
+) -> El {
+    let all_selected = convertible_files > 0 && selected_convertible == convertible_files;
+    let some_selected = selected_convertible > 0 && selected_convertible < convertible_files;
+
+    let key_for_cb = dir_key.clone();
+    let mut cb = Checkbox::new(all_selected)
+        .indeterminate(some_selected)
+        .label(format!("Select folder {name}"))
+        .hide_label();
+    if convertible_files > 0 && !busy {
+        cb = cb.on_toggle(move |s: &mut AppState| s.toggle_dir_selection(&key_for_cb));
+    } else {
+        cb = cb.disabled(true);
+    }
+
+    let key_for_toggle = dir_key.clone();
+    let chevron = if expanded { "▾" } else { "▸" };
+    let mut parts = vec![format!(
+        "{total_files} file{}",
+        if total_files == 1 { "" } else { "s" }
+    )];
+    if convertible_files > 0 {
+        parts.push(format!("{selected_convertible}/{convertible_files} queued"));
+    }
+    if converted_files > 0 {
+        parts.push(format!("{converted_files} done"));
+    }
+    if already_files > 0 {
+        parts.push(format!("{already_files} skipped"));
+    }
+    parts.push(format_bytes(total_bytes));
+    let summary_text = parts.join(" · ");
+
+    let header_btn = row()
+        .key(format!("dir-toggle-{dir_key}"))
+        .role("button")
+        .label(format!("Toggle folder {name}"))
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .min_w(0.0)
+        .py(2.0)
+        .gap(space::S2)
+        .center_y()
+        .on_press(move |s: &mut AppState| s.toggle_dir_expand(key_for_toggle.clone()))
+        .child(
+            text(chevron)
+                .w(14.0)
+                .font(type_::LABEL)
+                .color(pal.accent),
+        )
+        .child(
+            text(name)
+                .truncate()
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(spacer())
+        .child(
+            text(summary_text)
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        );
+
+    let indent = (depth as f32) * 20.0;
+    row()
+        .key(format!("dir-row-{dir_key}"))
+        .w_full()
+        .pl(indent)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .px(space::S3)
+                .py(space::S2)
+                .gap(space::S2)
+                .center_y()
+                .radius(radius::MD)
+                .fill(pal.accent.alpha(0.08))
+                .border(pal.hair, pal.accent.alpha(0.28))
+                .child(cb.build(kit))
+                .child(header_btn),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn media_row(
     idx: usize,
     item: &MediaItem,
+    display_name: &str,
+    depth: usize,
     target_codec: TargetCodec,
     force_reencode: bool,
     busy: bool,
@@ -1063,7 +1312,7 @@ fn media_row(
         .min_w(0.0)
         .gap(2.0)
         .child(
-            text(item.rel_path.clone())
+            text(display_name.to_string())
                 .truncate()
                 .font(type_::LABEL)
                 .color(pal.t.text),
@@ -1098,9 +1347,10 @@ fn media_row(
         _ => {}
     }
 
-    row()
-        .key(format!("media-row-{idx}"))
-        .w_full()
+    let indent = (depth as f32) * 20.0;
+    let card = row()
+        .grow(1.0)
+        .min_w(0.0)
         .px(space::S3)
         .py(space::S2)
         .gap(space::S3)
@@ -1110,7 +1360,13 @@ fn media_row(
         .border(pal.hair, pal.t.card_border)
         .child(cb.build(kit))
         .child(info_col)
-        .child(status_el)
+        .child(status_el);
+
+    row()
+        .key(format!("media-row-{idx}"))
+        .w_full()
+        .pl(indent)
+        .child(card)
 }
 
 fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {

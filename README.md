@@ -23,7 +23,10 @@ Licensed under the [MIT License](LICENSE).
   - Switching the encoding medium automatically adapts defaults and re-classifies already-scanned files immediately without re-probing.
 - **Directory & SMB Analysis:** Point at any local folder, drag-and-drop a directory onto the window, or enter a mounted `smb://` share URL (resolved automatically via GVFS or `/proc/mounts` CIFS mounts).
 - **Smart Pre-Scan (`ffprobe`):** Inspects video codec, resolution, duration, audio/subtitle stream counts, and file size. Automatically skips files already at or above the selected target codec (unless **Include Already `<Codec>`** is enabled) as well as hidden/recycle/backup files.
-- **Per-File Queue Control:** Select or deselect individual files before running a batch, with live codec breakdown summaries and estimated storage savings.
+- **Expandable Recursive Queue Tree:** Recursively scans nested folders and presents them as a collapsible/expandable folder tree with per-folder recursive counts/sizes, tri-state folder checkboxes (toggle an entire show or season at once), and **Expand All / Collapse All** controls.
+- **Fast In-Place Conversion for Local Mounts (`Auto` | `In-Place` | `Cache`):**
+  - `Auto` *(default)* inspects `/proc/mounts` and automatically encodes **in-place** (reading directly from the source into a hidden `.hevc_tmp_*` sibling and atomically renaming after verification—zero staging copy!) on local filesystems (`btrfs`, `ext4`, `xfs`, `zfs`, etc.), while staging safely in `~/.cache/ribbonmux/` for network shares (`cifs`, `nfs`, `gvfs`, `sshfs`).
+  - Switch to **`In-Place`** manually anytime to skip staging copies even on fast local SMB/CIFS mounts.
 - **HandBrakeCLI Pipeline:**
   - Auto-detects `HandBrakeCLI` from `PATH`, Flatpak (`fr.handbrake.ghb`), or `distrobox-host-exec`.
   - Stages every file locally under `~/.cache/ribbonmux/` before encoding so SMB/NAS shares stay fast and resilient.
