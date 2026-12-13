@@ -14,13 +14,16 @@ Licensed under the [MIT License](LICENSE).
   - **AMD / Intel GPU (VAAPI):** Hardware-accelerated `h264_vaapi` (8-bit `nv12`), `hevc_vaapi` (8-bit & 10-bit `p010` Main10 + B-frames), and `av1_vaapi` (8-bit & 10-bit `p010`) on `/dev/dri/renderD128` (auto-detects your GPU via `vainfo`, e.g., AMD Radeon RX 9070 XT). Automatically adapts quality controls (`QP` 16–38 for H.264/HEVC; `global_quality` 60–200 for AV1).
   - **NVIDIA GPU (NVENC):** Hardware-accelerated `h264_nvenc` (8-bit), `hevc_nvenc` (8-bit & 10-bit `p010le` Main10), and `av1_nvenc` (8-bit & 10-bit `p010le` on RTX 40/50 series) using VBR constant quality (`-rc vbr -cq <N> -b:v 0`), `-tune hq`, `-spatial-aq 1`, `p1`–`p7` presets (with quarter-res multipass on `p6`/`p7`), and automatic GPU detection via `nvidia-smi`.
 
-- **Dedicated Encoding Options Tab (`H.264` | `HEVC` | `AV1`):**
-  - **Bit Depth (`8-bit` / `10-bit`):** Selectable per codec (`x264`/`x264_10bit`, `x265`/`x265_10bit`, `svt_av1`/`svt_av1_10bit`).
-  - **Container (`MKV` / `MP4 Faststart`):** Supports `av_mkv` (default) or `av_mp4` with `--optimize`.
-  - **Fine RF Slider & 6-Level Presets:** `14.0..=30.0` (0.5 steps) + `veryfast`..`slower` for H.264/HEVC; `18.0..=45.0` (0.5 steps) + SVT-AV1 numeric presets `10`..`3` for AV1.
-  - **Codec-Specific Tunes & Profiles:** Automatically exposes only verified HandBrakeCLI values for the chosen codec (`Film`/`Animation`/`Grain`/`Fast Decode` for H.264; `Animation`/`Grain`/`Fast Decode`/`SSIM` for HEVC; `VQ`/`SSIM`/`MS-SSIM`/`Fast Decode` + **AV1 Film Grain Synthesis** `-x film-grain=0/4/8/15` for AV1) plus matching profiles (`Main`/`High`/`High10`/`Main10`).
-  - **Audio, Subtitles & Advanced:** Copy All (passthrough + AAC fallback), AAC 192k, or Opus 128k; soft subtitle copy or drop; Decomb & HDR metadata toggles; custom `--encopts` (`-x`) field; and a **Live HandBrakeCLI Command Preview** with one-click copy.
-  - Switching the encoding medium automatically adapts defaults and re-classifies already-scanned files immediately without re-probing.
+- **HandBrake-Style Encoding Options & 1-Click Quality Profiles:**
+  - **1-Click Quality Profile Cards:**
+    - **Archival / Master:** CRF/RF `19` (18–20 range), `Slow`, `10-bit`, `MKV`, lossless audio/subtitle copy, HDR metadata preserved.
+    - **General / Personal Library *(default)*:** CRF/RF `22` (22–24 range), `Slow`, `10-bit`, `MKV`, lossless audio/subtitle copy, HDR metadata preserved.
+    - **Streaming / Mobile:** CRF/RF `27` (26–28 range), `Medium`, `8-bit Main` profile, `MP4 Faststart`, `AAC 128k` (or `WebM` + `Opus 128k` for VP9) for maximum device compatibility.
+  - **5 Video Codecs:** **H.264** (`x264` / `h264_vaapi` / `h264_nvenc`), **HEVC** (`x265_10bit` / `hevc_vaapi` / `hevc_nvenc`), **AV1** (`svt_av1_10bit` / `av1_vaapi` / `av1_nvenc`), **VP9** (`VP9` / `libvpx-vp9` / `vp9_vaapi`), and **Apple ProRes** (`ff_prores` / `prores_ks` with `Proxy / LT / Standard / HQ / 4444` profiles for DaVinci Resolve editing).
+  - **Organized HandBrake-Style Sub-Tabs:**
+    - **Video & Codec:** Backend, 5-codec selector, Bit Depth (`8-bit` / `10-bit`), Container (`MKV` / `MP4 Faststart` / `WebM`), Fine Quality Slider + 6-level Speed Presets, Codec Tunes & Profiles, and AV1 Film Grain Synthesis (`-x film-grain`).
+    - **Dimensions & Filters:** Never-upscaling Max Resolution cap (`Source` / `4K` / `1080p` / `720p` / `480p`), Peak Framerate cap (`Same as Source` / `60` / `30` / `24 fps`), Auto-Crop, Comb Detect & Decomb, and HDR Dynamic Metadata toggle.
+    - **Audio, Subtitles & CLI:** Audio (`Copy All` / `AAC 192k` / `AAC 128k` / `Opus 128k`), Subtitles (`Copy All (Soft)` / `Drop Subtitles`), Extra `--encopts`, and Live CLI Preview with one-click copy.
 - **Directory & SMB Analysis:** Point at any local folder, drag-and-drop a directory onto the window, or enter a mounted `smb://` share URL (resolved automatically via GVFS or `/proc/mounts` CIFS mounts).
 - **Smart Pre-Scan (`ffprobe`):** Inspects video codec, resolution, duration, audio/subtitle stream counts, and file size. Automatically skips files already at or above the selected target codec (unless **Include Already `<Codec>`** is enabled) as well as hidden/recycle/backup files.
 - **Expandable Recursive Queue Tree:** Recursively scans nested folders and presents them as a collapsible/expandable folder tree with per-folder recursive counts/sizes, tri-state folder checkboxes (toggle an entire show or season at once), and **Expand All / Collapse All** controls.

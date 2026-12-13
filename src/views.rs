@@ -12,11 +12,14 @@ use rune_kit::{
 };
 
 use crate::media::{
-    AudioMode, BitDepth, ContainerFormat, EncodeBackend, EncoderPreset, OriginalPolicy,
-    StagingMode, SubtitleMode, TargetCodec, VerifyMode, build_encode_preview, format_bytes,
-    format_bytes_signed, format_duration,
+    AudioMode, BitDepth, ContainerFormat, EncodeBackend, EncoderPreset, FrameRateCap,
+    MaxResolution, OriginalPolicy, ProResProfile, QualityPreset, StagingMode, SubtitleMode,
+    TargetCodec, VerifyMode, build_encode_preview, format_bytes, format_bytes_signed,
+    format_duration,
 };
-use crate::state::{ActiveJob, ActiveTab, AppState, ItemStatus, MediaItem, TreeRow};
+use crate::state::{
+    ActiveJob, ActiveTab, AppState, EncodingSubTab, ItemStatus, MediaItem, TreeRow,
+};
 
 const SPACE_4: f32 = 16.0;
 const SPACE_5: f32 = 20.0;
@@ -258,11 +261,55 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
             .key("backend-segment"),
         );
 
-    // Encoding codec / medium (H.264, HEVC, AV1)
+    // Quick HandBrake-style Quality Preset in sidebar (Archival / General / Streaming)
+    let active_preset = s.config.active_quality_preset();
+    let preset_profile_idx = active_preset.and_then(|p| {
+        QualityPreset::ALL.iter().position(|&cand| cand == p)
+    });
+    let quick_profile_section = col()
+        .w_full()
+        .gap(space::S2)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(text("Quality Profile").font(type_::LABEL).color(pal.t.text))
+                .child(
+                    text(
+                        active_preset
+                            .map(QualityPreset::short_label)
+                            .unwrap_or("Custom"),
+                    )
+                    .font(CAPTION_FONT)
+                    .color(if active_preset.is_some() {
+                        pal.accent
+                    } else {
+                        pal.t.text_secondary
+                    }),
+                ),
+        )
+        .child(
+            SegmentedControl::new(
+                &["Archival", "General", "Streaming"],
+                preset_profile_idx,
+            )
+            .width(None)
+            .on_pick(|s: &mut AppState, idx, _| {
+                if let Some(&preset) = QualityPreset::ALL.get(idx) {
+                    s.apply_quality_preset(preset);
+                }
+            })
+            .build(kit)
+            .key("sidebar-profile-segment"),
+        );
+
+    // Encoding codec / medium (quick 3-way in sidebar; all 5 codecs in Encoding Options)
     let codec_idx = match target_codec {
-        TargetCodec::H264 => 0,
-        TargetCodec::Hevc => 1,
-        TargetCodec::Av1 => 2,
+        TargetCodec::H264 => Some(0),
+        TargetCodec::Hevc => Some(1),
+        TargetCodec::Av1 => Some(2),
+        TargetCodec::Vp9 | TargetCodec::ProRes => None,
     };
     let codec_section = col()
         .w_full()
@@ -280,7 +327,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 ),
         )
         .child(
-            SegmentedControl::new(&["H.264", "HEVC", "AV1"], Some(codec_idx))
+            SegmentedControl::new(&["H.264", "HEVC", "AV1"], codec_idx)
                 .width(None)
                 .on_pick(|s: &mut AppState, idx, _| {
                     s.set_target_codec(match idx {
@@ -315,6 +362,8 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 (_, TargetCodec::H264) => "Universal playback compatibility (x264 8-bit).",
                 (_, TargetCodec::Hevc) => "Strong compression & wide modern support (x265 10-bit).",
                 (_, TargetCodec::Av1) => "Maximum space savings & HDR support (SVT-AV1 10-bit).",
+                (_, TargetCodec::Vp9) => "Open web/YouTube codec (VP9 8/10-bit).",
+                (_, TargetCodec::ProRes) => "Editing master intermediate (ProRes 10-bit 4:2:2).",
             })
             .w_full()
             .wrap()
@@ -639,6 +688,7 @@ fn sidebar(s: &AppState, kit: &Kit, pal: Palette) -> El {
         .child(Divider::horizontal().build(kit))
         .child(backend_section)
         .child(codec_section)
+        .child(quick_profile_section)
         .child(Divider::horizontal().build(kit))
         .child(policy_section)
         .child(staging_section)
@@ -1375,6 +1425,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
     let busy = s.is_busy();
     let cfg = s.effective_config();
     let q_metric = cfg.quality_metric_label();
+    let active_preset = cfg.active_quality_preset();
 
     let header = row()
         .w_full()
@@ -1385,22 +1436,42 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
             col()
                 .gap(2.0)
                 .child(
-                    text(format!(
-                        "{} · {} Configuration",
-                        backend.long_label(),
-                        codec.label()
-                    ))
-                    .font(type_::LABEL)
-                    .color(pal.t.text),
+                    row()
+                        .gap(space::S2)
+                        .center_y()
+                        .child(
+                            text(format!(
+                                "{} · {} Configuration",
+                                backend.long_label(),
+                                codec.label()
+                            ))
+                            .font(type_::LABEL)
+                            .color(pal.t.text),
+                        )
+                        .child(
+                            Badge::new(
+                                active_preset
+                                    .map(QualityPreset::title)
+                                    .unwrap_or("Custom Profile"),
+                            )
+                            .variant(if active_preset.is_some() {
+                                BadgeVariant::Accent
+                            } else {
+                                BadgeVariant::Neutral
+                            })
+                            .build(kit),
+                        ),
                 )
                 .child(
                     text(format!(
-                        "Active encoder: {} · Container: {} · {} {:.1} · Preset {}",
+                        "Active: {} · {} · {} {:.1} · Preset {} · Scale: {} · FPS: {}",
                         cfg.active_encoder_name(),
                         cfg.container.label(),
                         q_metric,
                         cfg.rf,
-                        cfg.preset_summary()
+                        cfg.preset_summary(),
+                        cfg.max_resolution.label(),
+                        cfg.frame_rate_cap.label()
                     ))
                     .font(CAPTION_FONT)
                     .color(pal.t.text_secondary),
@@ -1416,18 +1487,136 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .key("reset-codec-defaults-btn"),
         );
 
-    // Card 1: Backend, Codec, Bit Depth & Container
+    // HandBrake-style 1-Click Quality Profile Cards (Archival / General / Streaming)
+    let mut preset_row = row().key("preset-cards-row").w_full().gap(space::S2);
+    for preset in QualityPreset::ALL {
+        let selected = active_preset == Some(preset);
+        let key = match preset {
+            QualityPreset::ArchivalMaster => "preset-card-archival",
+            QualityPreset::GeneralLibrary => "preset-card-general",
+            QualityPreset::StreamingMobile => "preset-card-streaming",
+        };
+        let card = col()
+            .key(key)
+            .role("button")
+            .label(format!("Apply {} preset", preset.title()))
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .grow(1.0)
+            .min_w(0.0)
+            .padding(space::S3)
+            .gap(4.0)
+            .radius(radius::MD)
+            .fill(if selected {
+                pal.accent.alpha(0.14)
+            } else {
+                pal.t.card
+            })
+            .border(
+                pal.hair,
+                if selected {
+                    pal.accent.alpha(0.85)
+                } else {
+                    pal.t.card_border
+                },
+            )
+            .hover(pal.t.hover)
+            .press(pal.t.press)
+            .on_press(move |s: &mut AppState| s.apply_quality_preset(preset))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(text(preset.title()).font(type_::LABEL).color(pal.t.text))
+                    .child(if selected {
+                        Badge::new("Active").variant(BadgeVariant::Accent).build(kit)
+                    } else {
+                        Badge::new("Apply").variant(BadgeVariant::Subtle).build(kit)
+                    }),
+            )
+            .child(
+                text(preset.summary())
+                    .truncate()
+                    .font(MONO_FONT)
+                    .color(pal.accent),
+            )
+            .child(
+                text(preset.description())
+                    .w_full()
+                    .wrap()
+                    .font(CAPTION_FONT)
+                    .color(pal.t.text_secondary),
+            );
+        preset_row = preset_row.child(card);
+    }
+
+    // HandBrake-style Sub-Tabs: Video | Dimensions & Filters | Audio, Subtitles & CLI
+    let sub_idx = match s.encoding_sub_tab {
+        EncodingSubTab::Video => 0,
+        EncodingSubTab::Dimensions => 1,
+        EncodingSubTab::AudioSubs => 2,
+    };
+    let sub_tabs = SegmentedControl::new(
+        &["Video & Codec", "Dimensions & Filters", "Audio, Subtitles & CLI"],
+        Some(sub_idx),
+    )
+    .width(None)
+    .as_tabs()
+    .on_pick(|s: &mut AppState, idx, _| {
+        s.encoding_sub_tab = match idx {
+            1 => EncodingSubTab::Dimensions,
+            2 => EncodingSubTab::AudioSubs,
+            _ => EncodingSubTab::Video,
+        };
+    })
+    .build(kit)
+    .key("encoding-sub-tabs");
+
+    let sub_body = match s.encoding_sub_tab {
+        EncodingSubTab::Video => encoding_video_subtab(s, &cfg, kit, pal),
+        EncodingSubTab::Dimensions => encoding_dimensions_subtab(&cfg, kit, pal),
+        EncodingSubTab::AudioSubs => encoding_audio_subs_subtab(s, &cfg, kit, pal),
+    };
+
+    col()
+        .key("encoding-tab")
+        .w_full()
+        .h_full()
+        .gap(space::S3)
+        .child(header)
+        .child(preset_row)
+        .child(sub_tabs)
+        .child(
+            sub_body
+                .scroll(ScrollSpec::default())
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0),
+        )
+}
+
+fn encoding_video_subtab(
+    s: &AppState,
+    cfg: &crate::media::ConvertConfig,
+    kit: &Kit,
+    pal: Palette,
+) -> El {
+    let codec = cfg.target_codec;
+    let backend = cfg.backend;
+    let busy = s.is_busy();
+    let q_metric = cfg.quality_metric_label();
+
     let backend_idx = match backend {
         EncodeBackend::HandBrakeCpu => 0,
         EncodeBackend::FfmpegCpu => 1,
         EncodeBackend::FfmpegVaapi => 2,
         EncodeBackend::FfmpegNvenc => 3,
     };
-    let codec_idx = match codec {
-        TargetCodec::H264 => 0,
-        TargetCodec::Hevc => 1,
-        TargetCodec::Av1 => 2,
-    };
+    let codec_idx = TargetCodec::ALL
+        .iter()
+        .position(|&c| c == codec)
+        .unwrap_or(1);
     let eff_depth = cfg.effective_bit_depth();
     let depth_idx = match eff_depth {
         BitDepth::Bit8 => 0,
@@ -1436,10 +1625,12 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
     let container_idx = match cfg.container {
         ContainerFormat::Mkv => 0,
         ContainerFormat::Mp4 => 1,
+        ContainerFormat::Webm => 2,
     };
     let gpu_badge_opt = s.tools.any_gpu_badge();
 
     let format_card = col()
+        .key("enc-video-format-card")
         .w_full()
         .padding(SPACE_4)
         .gap(space::S3)
@@ -1452,7 +1643,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .justify_between()
                 .center_y()
                 .child(
-                    text("Engine, Codec, Bit Depth & Container")
+                    text("Engine, Video Codec, Bit Depth & Container")
                         .font(type_::LABEL)
                         .color(pal.t.text),
                 )
@@ -1502,32 +1693,33 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 ),
         )
         .child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Video Codec")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    SegmentedControl::new(
+                        &["H.264", "HEVC", "AV1", "VP9", "ProRes"],
+                        Some(codec_idx),
+                    )
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        if let Some(&c) = TargetCodec::ALL.get(idx) {
+                            s.set_target_codec(c);
+                        }
+                    })
+                    .build(kit)
+                    .key("enc-codec-segment"),
+                ),
+        )
+        .child(
             row()
                 .w_full()
                 .gap(SPACE_4)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(space::S1)
-                        .child(
-                            text("Encoding Medium")
-                                .font(CAPTION_FONT)
-                                .color(pal.t.text_secondary),
-                        )
-                        .child(
-                            SegmentedControl::new(&["H.264", "HEVC", "AV1"], Some(codec_idx))
-                                .width(None)
-                                .on_pick(|s: &mut AppState, idx, _| {
-                                    s.set_target_codec(match idx {
-                                        0 => TargetCodec::H264,
-                                        2 => TargetCodec::Av1,
-                                        _ => TargetCodec::Hevc,
-                                    });
-                                })
-                                .build(kit)
-                                .key("enc-codec-segment"),
-                        ),
-                )
                 .child(
                     col()
                         .grow(1.0)
@@ -1564,22 +1756,31 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                                 .color(pal.t.text_secondary),
                         )
                         .child(
-                            SegmentedControl::new(&["MKV", "MP4 Faststart"], Some(container_idx))
-                                .width(None)
-                                .on_pick(|s: &mut AppState, idx, _| {
-                                    s.set_container(if idx == 1 {
-                                        ContainerFormat::Mp4
-                                    } else {
-                                        ContainerFormat::Mkv
-                                    });
-                                })
-                                .build(kit)
-                                .key("enc-container-segment"),
+                            SegmentedControl::new(
+                                &["MKV", "MP4 Faststart", "WebM"],
+                                Some(container_idx),
+                            )
+                            .width(None)
+                            .on_pick(|s: &mut AppState, idx, _| {
+                                s.set_container(match idx {
+                                    1 => ContainerFormat::Mp4,
+                                    2 => ContainerFormat::Webm,
+                                    _ => ContainerFormat::Mkv,
+                                });
+                            })
+                            .build(kit)
+                            .key("enc-container-segment"),
                         ),
                 ),
         )
         .child(
             text(match (backend, codec, eff_depth) {
+                (_, TargetCodec::ProRes, _) => {
+                    "Apple ProRes 10-bit 4:2:2: intra-frame editing intermediate (great for DaVinci Resolve; Min Savings Guard set to 0%)."
+                }
+                (_, TargetCodec::Vp9, _) => {
+                    "VP9 (libvpx-vp9 / HandBrake VP9 / VAAPI): open web & YouTube codec, pairs well with WebM or MKV."
+                }
                 (EncodeBackend::FfmpegVaapi, TargetCodec::H264, _) => {
                     "AMD/Intel VAAPI h264_vaapi (nv12 8-bit): hardware-accelerated H.264."
                 }
@@ -1614,13 +1815,13 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                     "x264 8-bit: maximum device/hardware compatibility across TVs, consoles, and browsers."
                 }
                 (_, TargetCodec::H264, BitDepth::Bit10) => {
-                    "x264 10-bit: better gradient precision & compression than 8-bit, but software-decode only on most hardware."
+                    "x264 10-bit: better gradient precision & compression than 8-bit, software-decode on most hardware."
                 }
                 (_, TargetCodec::Hevc, BitDepth::Bit8) => {
                     "x265 8-bit: broad modern hardware decode support for SDR content."
                 }
                 (_, TargetCodec::Hevc, BitDepth::Bit10) => {
-                    "x265 10-bit: recommended archival default — reduces color banding even on 8-bit sources and preserves HDR10/DV."
+                    "x265 10-bit: recommended default — reduces color banding even on 8-bit sources and preserves HDR10/DV."
                 }
                 (_, TargetCodec::Av1, BitDepth::Bit8) => {
                     "SVT-AV1 8-bit: compact SDR encodes with modern browser & GPU decode support."
@@ -1635,154 +1836,206 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
             .color(pal.t.text_secondary),
         );
 
-    // Card 2: Rate Control (Fine Quality Slider) & Speed Preset (CPU) or Hardware Info (VAAPI)
-    let full_preset_idx = EncoderPreset::ALL
-        .iter()
-        .position(|&p| p == cfg.preset)
-        .unwrap_or(3);
-    let full_preset_labels = cfg.full_preset_labels();
-    let q_range = cfg.quality_slider_range();
-    let q_min = *q_range.start();
-    let q_max = *q_range.end();
-    let q_step = cfg.quality_slider_step();
-
-    let mut quality_card = col()
-        .w_full()
-        .padding(SPACE_4)
-        .gap(space::S3)
-        .radius(radius::MD)
-        .fill(pal.t.card)
-        .border(pal.hair, pal.t.card_border)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .center_y()
-                .child(
-                    text(match backend {
-                        EncodeBackend::FfmpegVaapi => format!("Hardware CQP Quality ({q_metric})"),
-                        EncodeBackend::FfmpegNvenc => {
-                            format!("NVIDIA NVENC Constant Quality ({q_metric}) & Preset")
-                        }
-                        _ => format!("Constant Quality ({q_metric}) & Encoder Speed"),
-                    })
-                    .font(type_::LABEL)
-                    .color(pal.t.text),
-                )
-                .child(
-                    Badge::new(format!("{q_metric} {:.1}", cfg.rf))
-                        .variant(BadgeVariant::Accent)
-                        .build(kit),
-                ),
-        )
-        .child(
-            Slider::new("enc-rf-slider", cfg.rf)
-                .range(q_range)
-                .step(q_step)
-                .label(format!(
-                    "Quality {q_metric} ({q_min:.0} = highest quality, {q_max:.0} = smallest file)"
-                ))
-                .value_text(format!("{q_metric} {:.1}", cfg.rf))
-                .disabled(busy)
-                .fill()
-                .on_change(|s: &mut AppState, val, done| {
-                    s.set_rf(val);
-                    if done {
-                        s.persist_settings();
-                    }
-                })
-                .build(kit),
-        );
-
-    if backend == EncodeBackend::FfmpegVaapi {
-        let dev_str = s
-            .tools
-            .vaapi_device
-            .as_deref()
-            .unwrap_or("/dev/dri/renderD128");
-        let upload_fmt = if eff_depth == BitDepth::Bit10 {
-            "p010 (10-bit)"
-        } else {
-            "nv12 (8-bit)"
-        };
-        quality_card = quality_card.child(
-            text(format!(
-                "VAAPI hardware silicon runs at full fixed-function speed · Device: {dev_str} · Surface: {upload_fmt}"
-            ))
+    // Card 2: Quality & Speed (or ProRes Profile selector when ProRes is selected)
+    let quality_card = if codec == TargetCodec::ProRes {
+        let pr_idx = ProResProfile::ALL
+            .iter()
+            .position(|&p| p == cfg.prores_profile)
+            .unwrap_or(2);
+        let pr_labels: Vec<&str> = ProResProfile::ALL.iter().map(|p| p.label()).collect();
+        col()
             .w_full()
-            .wrap()
-            .font(CAPTION_FONT)
-            .color(pal.success),
-        );
-    } else {
-        let preset_flag = if backend == EncodeBackend::HandBrakeCpu {
-            "--encoder-preset"
-        } else {
-            "-preset"
-        };
-        quality_card = quality_card.child(
-            col()
-                .w_full()
-                .gap(space::S1)
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .child(
-                            text(if backend == EncodeBackend::FfmpegNvenc {
-                                "NVIDIA NVENC Speed / Quality Preset (p1–p7)".to_string()
-                            } else {
-                                format!("{} Speed / Compression Preset", codec.label())
-                            })
-                            .font(CAPTION_FONT)
-                            .color(pal.t.text_secondary),
-                        )
-                        .child(
-                            text(format!("{preset_flag} {}", cfg.preset_summary()))
-                                .font(MONO_FONT)
-                                .color(pal.accent),
-                        ),
-                )
-                .child(
-                    SegmentedControl::new(&full_preset_labels, Some(full_preset_idx))
-                        .width(None)
-                        .on_pick(|s: &mut AppState, idx, _| {
-                            if let Some(&preset) = EncoderPreset::ALL.get(idx) {
-                                s.set_preset(preset);
-                            }
-                        })
-                        .build(kit)
-                        .key("enc-full-preset-segment"),
-                ),
-        );
-        if backend == EncodeBackend::FfmpegNvenc {
-            let nv_info = match &s.tools.nvenc_gpu_name {
-                Some(name) => format!(
-                    "Detected {name} · VBR CQ + HQ tune + Spatial AQ enabled (p6/p7 adds quarter-res multipass)"
-                ),
-                None => "No NVIDIA GPU detected via nvidia-smi on this host (preview only — select HandBrake, FFmpeg CPU, or VAAPI on AMD/Intel systems)".to_string(),
-            };
-            quality_card = quality_card.child(
-                text(nv_info)
+            .padding(SPACE_4)
+            .gap(space::S3)
+            .radius(radius::MD)
+            .fill(pal.t.card)
+            .border(pal.hair, pal.t.card_border)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        text("Apple ProRes Quality Profile")
+                            .font(type_::LABEL)
+                            .color(pal.t.text),
+                    )
+                    .child(
+                        Badge::new(format!("ProRes {}", cfg.prores_profile.label()))
+                            .variant(BadgeVariant::Accent)
+                            .build(kit),
+                    ),
+            )
+            .child(
+                SegmentedControl::new(&pr_labels, Some(pr_idx))
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        if let Some(&p) = ProResProfile::ALL.get(idx) {
+                            s.set_prores_profile(p);
+                        }
+                    })
+                    .build(kit)
+                    .key("enc-prores-profile-segment"),
+            )
+            .child(
+                text("Proxy/LT = lightweight offline editing · Standard/HQ = broadcast master · 4444 = alpha + full chroma.")
                     .w_full()
                     .wrap()
                     .font(CAPTION_FONT)
-                    .color(if s.tools.nvenc_gpu_name.is_some() {
-                        pal.success
-                    } else {
-                        pal.warning
-                    }),
-            );
-        }
-    }
+                    .color(pal.t.text_secondary),
+            )
+    } else {
+        let full_preset_idx = EncoderPreset::ALL
+            .iter()
+            .position(|&p| p == cfg.preset)
+            .unwrap_or(4);
+        let full_preset_labels = cfg.full_preset_labels();
+        let q_range = cfg.quality_slider_range();
+        let q_min = *q_range.start();
+        let q_max = *q_range.end();
+        let q_step = cfg.quality_slider_step();
 
-    // Card 3: Codec-Specific Tuning (Tune, Profile, AV1 Film Grain, HDR & Decomb)
+        let mut qc = col()
+            .w_full()
+            .padding(SPACE_4)
+            .gap(space::S3)
+            .radius(radius::MD)
+            .fill(pal.t.card)
+            .border(pal.hair, pal.t.card_border)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(
+                        text(match backend {
+                            EncodeBackend::FfmpegVaapi => {
+                                format!("Hardware CQP Quality ({q_metric})")
+                            }
+                            EncodeBackend::FfmpegNvenc => {
+                                format!("NVIDIA NVENC Constant Quality ({q_metric}) & Preset")
+                            }
+                            _ => format!("Constant Quality ({q_metric}) & Encoder Speed"),
+                        })
+                        .font(type_::LABEL)
+                        .color(pal.t.text),
+                    )
+                    .child(
+                        Badge::new(format!("{q_metric} {:.1}", cfg.rf))
+                            .variant(BadgeVariant::Accent)
+                            .build(kit),
+                    ),
+            )
+            .child(
+                Slider::new("enc-rf-slider", cfg.rf)
+                    .range(q_range)
+                    .step(q_step)
+                    .label(format!(
+                        "Quality {q_metric} ({q_min:.0} = archival master, {q_max:.0} = smallest file)"
+                    ))
+                    .value_text(format!("{q_metric} {:.1}", cfg.rf))
+                    .disabled(busy)
+                    .fill()
+                    .on_change(|s: &mut AppState, val, done| {
+                        s.set_rf(val);
+                        if done {
+                            s.persist_settings();
+                        }
+                    })
+                    .build(kit),
+            );
+
+        if backend == EncodeBackend::FfmpegVaapi {
+            let dev_str = s
+                .tools
+                .vaapi_device
+                .as_deref()
+                .unwrap_or("/dev/dri/renderD128");
+            let upload_fmt = if eff_depth == BitDepth::Bit10 {
+                "p010 (10-bit)"
+            } else {
+                "nv12 (8-bit)"
+            };
+            qc = qc.child(
+                text(format!(
+                    "VAAPI hardware silicon runs at full fixed-function speed · Device: {dev_str} · Surface: {upload_fmt}"
+                ))
+                .w_full()
+                .wrap()
+                .font(CAPTION_FONT)
+                .color(pal.success),
+            );
+        } else {
+            let preset_flag = if backend == EncodeBackend::HandBrakeCpu {
+                "--encoder-preset"
+            } else {
+                "-preset"
+            };
+            qc = qc.child(
+                col()
+                    .w_full()
+                    .gap(space::S1)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .center_y()
+                            .child(
+                                text(if backend == EncodeBackend::FfmpegNvenc {
+                                    "NVIDIA NVENC Speed / Quality Preset (p1–p7)".to_string()
+                                } else {
+                                    format!("{} Speed / Compression Preset", codec.label())
+                                })
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                            )
+                            .child(
+                                text(format!("{preset_flag} {}", cfg.preset_summary()))
+                                    .font(MONO_FONT)
+                                    .color(pal.accent),
+                            ),
+                    )
+                    .child(
+                        SegmentedControl::new(&full_preset_labels, Some(full_preset_idx))
+                            .width(None)
+                            .on_pick(|s: &mut AppState, idx, _| {
+                                if let Some(&preset) = EncoderPreset::ALL.get(idx) {
+                                    s.set_preset(preset);
+                                }
+                            })
+                            .build(kit)
+                            .key("enc-full-preset-segment"),
+                    ),
+            );
+            if backend == EncodeBackend::FfmpegNvenc {
+                let nv_info = match &s.tools.nvenc_gpu_name {
+                    Some(name) => format!(
+                        "Detected {name} · VBR CQ + HQ tune + Spatial AQ enabled (p6/p7 adds quarter-res multipass)"
+                    ),
+                    None => "No NVIDIA GPU detected via nvidia-smi on this host (preview only — select HandBrake, FFmpeg CPU, or VAAPI on AMD/Intel systems)".to_string(),
+                };
+                qc = qc.child(
+                    text(nv_info)
+                        .w_full()
+                        .wrap()
+                        .font(CAPTION_FONT)
+                        .color(if s.tools.nvenc_gpu_name.is_some() {
+                            pal.success
+                        } else {
+                            pal.warning
+                        }),
+                );
+            }
+        }
+        qc
+    };
+
+    // Card 3: Codec-Specific Tuning (Tune, Profile, AV1 Film Grain)
     let tunes = codec.tune_options();
     let tune_labels: Vec<&str> = tunes.iter().map(|t| t.label()).collect();
     let tune_idx = tunes.iter().position(|&t| t == cfg.tune).unwrap_or(0);
 
-    let profiles = codec.profile_options(cfg.bit_depth);
+    let profiles = codec.profile_options(eff_depth);
     let profile_labels: Vec<&str> = profiles.iter().map(|(_, lbl)| *lbl).collect();
     let profile_idx = profiles
         .iter()
@@ -1802,7 +2055,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .color(pal.t.text),
         );
 
-    if !backend.is_gpu() {
+    if !backend.is_gpu() && tunes.len() > 1 {
         tuning_card = tuning_card.child(
             col()
                 .w_full()
@@ -1827,90 +2080,33 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         );
     }
 
-    tuning_card = tuning_card.child(
-            row()
+    if profiles.len() > 1 {
+        tuning_card = tuning_card.child(
+            col()
                 .w_full()
-                .gap(SPACE_4)
+                .gap(space::S1)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(space::S1)
-                        .child(
-                            text("Encoder Profile")
-                                .font(CAPTION_FONT)
-                                .color(pal.t.text_secondary),
-                        )
-                        .child(
-                            SegmentedControl::new(&profile_labels, Some(profile_idx))
-                                .width(None)
-                                .on_pick(|s: &mut AppState, idx, _| {
-                                    let opts = s
-                                        .config
-                                        .target_codec
-                                        .profile_options(s.config.bit_depth);
-                                    if let Some(&(p, _)) = opts.get(idx) {
-                                        s.set_profile(p);
-                                    }
-                                })
-                                .build(kit)
-                                .key("enc-profile-segment"),
-                        ),
+                    text("Encoder Profile")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
                 )
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(space::S2)
-                        .child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .center_y()
-                                .child(
-                                    text("Comb Detect & Decomb")
-                                        .font(type_::BODY)
-                                        .color(pal.t.text),
-                                )
-                                .child(
-                                    Switch::new(cfg.decomb)
-                                        .label("Decomb")
-                                        .hide_label()
-                                        .on_toggle(|s: &mut AppState| s.toggle_decomb())
-                                        .build(kit)
-                                        .key("enc-decomb-switch"),
-                                ),
-                        )
-                        .child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .center_y()
-                                .child(
-                                    text(if codec.supports_hdr_metadata(cfg.bit_depth) {
-                                        "Preserve HDR Metadata"
-                                    } else {
-                                        "Preserve HDR (10-bit HEVC/AV1)"
-                                    })
-                                    .font(type_::BODY)
-                                    .color(if codec.supports_hdr_metadata(cfg.bit_depth) {
-                                        pal.t.text
-                                    } else {
-                                        pal.t.text_secondary
-                                    }),
-                                )
-                                .child(
-                                    Switch::new(
-                                        cfg.preserve_hdr
-                                            && codec.supports_hdr_metadata(cfg.bit_depth),
-                                    )
-                                    .label("Preserve HDR")
-                                    .hide_label()
-                                    .on_toggle(|s: &mut AppState| s.toggle_preserve_hdr())
-                                    .build(kit)
-                                    .key("enc-hdr-switch"),
-                                ),
-                        ),
+                    SegmentedControl::new(&profile_labels, Some(profile_idx))
+                        .width(None)
+                        .on_pick(|s: &mut AppState, idx, _| {
+                            let opts = s
+                                .config
+                                .target_codec
+                                .profile_options(s.config.effective_bit_depth());
+                            if let Some(&(p, _)) = opts.get(idx) {
+                                s.set_profile(p);
+                            }
+                        })
+                        .build(kit)
+                        .key("enc-profile-segment"),
                 ),
         );
+    }
 
     if codec == TargetCodec::Av1 && !backend.is_gpu() {
         let grain_choices: &[u8] = &[0, 4, 8, 15];
@@ -1959,19 +2155,213 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
         );
     }
 
-    // Card 4: Audio, Subtitles, Custom --encopts & Live CLI Preview
+    let mut inner = col()
+        .w_full()
+        .pb(SPACE_5)
+        .gap(space::S3)
+        .child(format_card)
+        .child(quality_card);
+    if (!backend.is_gpu() && tunes.len() > 1)
+        || profiles.len() > 1
+        || (codec == TargetCodec::Av1 && !backend.is_gpu())
+    {
+        inner = inner.child(tuning_card);
+    }
+    inner
+}
+
+fn encoding_dimensions_subtab(
+    cfg: &crate::media::ConvertConfig,
+    kit: &Kit,
+    pal: Palette,
+) -> El {
+    let res_idx = MaxResolution::ALL
+        .iter()
+        .position(|&r| r == cfg.max_resolution)
+        .unwrap_or(0);
+    let res_labels: Vec<&str> = MaxResolution::ALL.iter().map(|r| r.label()).collect();
+
+    let fps_idx = FrameRateCap::ALL
+        .iter()
+        .position(|&f| f == cfg.frame_rate_cap)
+        .unwrap_or(0);
+    let fps_labels: Vec<&str> = FrameRateCap::ALL.iter().map(|f| f.label()).collect();
+
+    let eff_depth = cfg.effective_bit_depth();
+    let supports_hdr = cfg.target_codec.supports_hdr_metadata(eff_depth);
+
+    let dim_card = col()
+        .key("enc-dimensions-card")
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(
+            text("Dimensions & Resolution Limit (Never Upscales)")
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(
+            SegmentedControl::new(&res_labels, Some(res_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    if let Some(&r) = MaxResolution::ALL.get(idx) {
+                        s.set_max_resolution(r);
+                    }
+                })
+                .build(kit)
+                .key("enc-resolution-segment"),
+        )
+        .child(
+            text("Limits maximum width/height while keeping aspect ratio intact. Videos smaller than the limit keep their original resolution.")
+                .w_full()
+                .wrap()
+                .font(CAPTION_FONT)
+                .color(pal.t.text_secondary),
+        )
+        .child(Divider::horizontal().build(kit))
+        .child(
+            text("Peak Framerate Cap (--pfr / -fpsmax)")
+                .font(type_::LABEL)
+                .color(pal.t.text),
+        )
+        .child(
+            SegmentedControl::new(&fps_labels, Some(fps_idx))
+                .width(None)
+                .on_pick(|s: &mut AppState, idx, _| {
+                    if let Some(&f) = FrameRateCap::ALL.get(idx) {
+                        s.set_frame_rate_cap(f);
+                    }
+                })
+                .build(kit)
+                .key("enc-fps-segment"),
+        );
+
+    let filters_card = col()
+        .w_full()
+        .padding(SPACE_4)
+        .gap(space::S3)
+        .radius(radius::MD)
+        .fill(pal.t.card)
+        .border(pal.hair, pal.t.card_border)
+        .child(text("Video Filters & HDR").font(type_::LABEL).color(pal.t.text))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text("Comb Detect & Decomb").font(type_::BODY).color(pal.t.text))
+                        .child(
+                            text("Deinterlaces only interlaced frames automatically (leaves progressive film untouched).")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    Switch::new(cfg.decomb)
+                        .label("Decomb")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_decomb())
+                        .build(kit)
+                        .key("enc-decomb-switch"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text("Auto-Crop Black Bars").font(type_::BODY).color(pal.t.text))
+                        .child(
+                            text("HandBrake auto-crop removes letterbox/pillarbox bars (off by default to preserve framing).")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    Switch::new(cfg.auto_crop)
+                        .label("Auto-Crop Filter")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_auto_crop())
+                        .build(kit)
+                        .key("enc-autocrop-switch"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text(if supports_hdr {
+                                "Preserve HDR Dynamic Metadata"
+                            } else {
+                                "Preserve HDR (Requires 10-bit HEVC or AV1)"
+                            })
+                            .font(type_::BODY)
+                            .color(if supports_hdr {
+                                pal.t.text
+                            } else {
+                                pal.t.text_secondary
+                            }),
+                        )
+                        .child(
+                            text("Passes HDR10+ / Dolby Vision metadata through on 10-bit HEVC and AV1 encodes.")
+                                .font(CAPTION_FONT)
+                                .color(pal.t.text_secondary),
+                        ),
+                )
+                .child(
+                    Switch::new(cfg.preserve_hdr && supports_hdr)
+                        .label("Preserve HDR")
+                        .hide_label()
+                        .on_toggle(|s: &mut AppState| s.toggle_preserve_hdr())
+                        .build(kit)
+                        .key("enc-hdr-switch"),
+                ),
+        );
+
+    col()
+        .w_full()
+        .pb(SPACE_5)
+        .gap(space::S3)
+        .child(dim_card)
+        .child(filters_card)
+}
+
+fn encoding_audio_subs_subtab(
+    s: &AppState,
+    cfg: &crate::media::ConvertConfig,
+    kit: &Kit,
+    pal: Palette,
+) -> El {
+    let codec = cfg.target_codec;
+    let backend = cfg.backend;
     let audio_idx = match cfg.audio_mode {
         AudioMode::CopyAll => 0,
         AudioMode::Aac192 => 1,
-        AudioMode::Opus128 => 2,
+        AudioMode::Aac128 => 2,
+        AudioMode::Opus128 => 3,
     };
     let sub_idx = match cfg.subtitle_mode {
         SubtitleMode::CopyAll => 0,
         SubtitleMode::Drop => 1,
     };
-    let cli_preview = build_encode_preview(&cfg, s.tools.vaapi_device.as_deref());
+    let cli_preview = build_encode_preview(cfg, s.tools.vaapi_device.as_deref());
 
     let streams_card = col()
+        .key("enc-audio-subs-card")
         .w_full()
         .padding(SPACE_4)
         .gap(space::S3)
@@ -1984,64 +2374,35 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .color(pal.t.text),
         )
         .child(
-            row()
+            col()
                 .w_full()
-                .gap(SPACE_4)
+                .gap(space::S1)
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(space::S1)
-                        .child(
-                            text("Audio Tracks")
-                                .font(CAPTION_FONT)
-                                .color(pal.t.text_secondary),
-                        )
-                        .child(
-                            SegmentedControl::new(
-                                &[
-                                    AudioMode::CopyAll.label(),
-                                    AudioMode::Aac192.label(),
-                                    AudioMode::Opus128.label(),
-                                ],
-                                Some(audio_idx),
-                            )
-                            .width(None)
-                            .on_pick(|s: &mut AppState, idx, _| {
-                                s.set_audio_mode(match idx {
-                                    1 => AudioMode::Aac192,
-                                    2 => AudioMode::Opus128,
-                                    _ => AudioMode::CopyAll,
-                                });
-                            })
-                            .build(kit)
-                            .key("enc-audio-segment"),
-                        ),
+                    text("Audio Tracks (Preserves All Languages)")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
                 )
                 .child(
-                    col()
-                        .grow(1.0)
-                        .gap(space::S1)
-                        .child(
-                            text("Subtitles")
-                                .font(CAPTION_FONT)
-                                .color(pal.t.text_secondary),
-                        )
-                        .child(
-                            SegmentedControl::new(
-                                &[SubtitleMode::CopyAll.label(), SubtitleMode::Drop.label()],
-                                Some(sub_idx),
-                            )
-                            .width(None)
-                            .on_pick(|s: &mut AppState, idx, _| {
-                                s.set_subtitle_mode(if idx == 1 {
-                                    SubtitleMode::Drop
-                                } else {
-                                    SubtitleMode::CopyAll
-                                });
-                            })
-                            .build(kit)
-                            .key("enc-subtitle-segment"),
-                        ),
+                    SegmentedControl::new(
+                        &[
+                            AudioMode::CopyAll.label(),
+                            AudioMode::Aac192.label(),
+                            AudioMode::Aac128.label(),
+                            AudioMode::Opus128.label(),
+                        ],
+                        Some(audio_idx),
+                    )
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        s.set_audio_mode(match idx {
+                            1 => AudioMode::Aac192,
+                            2 => AudioMode::Aac128,
+                            3 => AudioMode::Opus128,
+                            _ => AudioMode::CopyAll,
+                        });
+                    })
+                    .build(kit)
+                    .key("enc-audio-segment"),
                 ),
         )
         .child(
@@ -2049,7 +2410,33 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 .w_full()
                 .gap(space::S1)
                 .child(
-                    text("Extra HandBrake --encopts (-x)")
+                    text("Subtitles (MKV Preserves All Soft Subs & ASS Fonts)")
+                        .font(CAPTION_FONT)
+                        .color(pal.t.text_secondary),
+                )
+                .child(
+                    SegmentedControl::new(
+                        &[SubtitleMode::CopyAll.label(), SubtitleMode::Drop.label()],
+                        Some(sub_idx),
+                    )
+                    .width(None)
+                    .on_pick(|s: &mut AppState, idx, _| {
+                        s.set_subtitle_mode(if idx == 1 {
+                            SubtitleMode::Drop
+                        } else {
+                            SubtitleMode::CopyAll
+                        });
+                    })
+                    .build(kit)
+                    .key("enc-subtitle-segment"),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(space::S1)
+                .child(
+                    text("Extra Encoder Options (-x / --encopts)")
                         .font(CAPTION_FONT)
                         .color(pal.t.text_secondary),
                 )
@@ -2059,6 +2446,8 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                             TargetCodec::H264 => "e.g. ref=4:bframes=4:aq-mode=2",
                             TargetCodec::Hevc => "e.g. aq-mode=3:strong-intra-smoothing=0",
                             TargetCodec::Av1 => "e.g. enable-overlays=1:tune=0",
+                            TargetCodec::Vp9 => "e.g. lag-in-frames=25",
+                            TargetCodec::ProRes => "ProRes uses profile selector above",
                         })
                         .width(None)
                         .on_edit(|s: &mut AppState| &mut s.extra_encopts_input)
@@ -2109,28 +2498,7 @@ fn encoding_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {
                 ),
         );
 
-    let scroll_inner = col()
-        .w_full()
-        .pb(SPACE_5)
-        .gap(space::S3)
-        .child(format_card)
-        .child(quality_card)
-        .child(tuning_card)
-        .child(streams_card);
-
-    col()
-        .key("encoding-tab")
-        .w_full()
-        .h_full()
-        .gap(space::S3)
-        .child(header)
-        .child(
-            scroll_inner
-                .scroll(ScrollSpec::default())
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0),
-        )
+    col().w_full().pb(SPACE_5).gap(space::S3).child(streams_card)
 }
 
 fn report_tab(s: &AppState, kit: &Kit, pal: Palette) -> El {

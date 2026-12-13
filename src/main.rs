@@ -173,13 +173,58 @@ mod tests {
         rt.frame(0.0);
         assert!(!rt.state.confirm_delete_modal);
 
-        // Switch to Encoding Options tab and verify per-codec controls (AV1 film grain + H.264 Film tune)
+        // Switch to Encoding Options tab and verify HandBrake-style presets + sub-tabs
         let (ex, ey) = find_by_label(&rt, "Encoding Options");
         rt.pointer_down(ex, ey);
         rt.pointer_up(ex, ey);
         rt.frame(0.0);
         assert_eq!(rt.state.tab, ActiveTab::Encoding);
         assert!(rt.find("encoding-tab").is_some());
+        assert!(rt.find("preset-card-archival").is_some());
+        assert!(rt.find("preset-card-general").is_some());
+        assert!(rt.find("preset-card-streaming").is_some());
+
+        // Click Streaming / Mobile preset card -> 8-bit Main, MP4, CRF 27, Medium
+        let (smx, smy) = rt
+            .find("preset-card-streaming")
+            .expect("Streaming / Mobile preset card");
+        rt.pointer_down(smx, smy);
+        rt.pointer_up(smx, smy);
+        rt.frame(0.0);
+        assert_eq!(rt.state.config.bit_depth, crate::media::BitDepth::Bit8);
+        assert_eq!(rt.state.config.profile, crate::media::EncoderProfile::Main);
+        assert_eq!(rt.state.config.container, crate::media::ContainerFormat::Mp4);
+        assert!((rt.state.config.rf - 27.0).abs() < 0.01);
+
+        // Click Archival / Master preset card -> 10-bit, Slow, MKV, CRF 19
+        let (arx, ary) = rt
+            .find("preset-card-archival")
+            .expect("Archival / Master preset card");
+        rt.pointer_down(arx, ary);
+        rt.pointer_up(arx, ary);
+        rt.frame(0.0);
+        assert_eq!(rt.state.config.bit_depth, crate::media::BitDepth::Bit10);
+        assert_eq!(rt.state.config.preset, crate::media::EncoderPreset::Slow);
+        assert!((rt.state.config.rf - 19.0).abs() < 0.01);
+
+        // Switch through Dimensions & Filters sub-tab and Audio, Subtitles & CLI sub-tab
+        let (dtx, dty) = find_by_label(&rt, "Dimensions & Filters");
+        rt.pointer_down(dtx, dty);
+        rt.pointer_up(dtx, dty);
+        rt.frame(0.0);
+        assert!(rt.find("enc-dimensions-card").is_some());
+
+        let (atx, aty) = find_by_label(&rt, "Audio, Subtitles & CLI");
+        rt.pointer_down(atx, aty);
+        rt.pointer_up(atx, aty);
+        rt.frame(0.0);
+        assert!(rt.find("enc-audio-subs-card").is_some());
+
+        // Return to Video & Codec sub-tab for codec switching checks
+        let (vtx, vty) = find_by_label(&rt, "Video & Codec");
+        rt.pointer_down(vtx, vty);
+        rt.pointer_up(vtx, vty);
+        rt.frame(0.0);
 
         // Switching Encoding Medium to AV1 updates RF default to 28, shows AV1 grain control, and reclassifies HEVC items
         let (ax, ay) = find_by_label(&rt, "AV1");

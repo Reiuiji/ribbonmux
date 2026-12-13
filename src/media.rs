@@ -216,6 +216,7 @@ pub enum ContainerFormat {
     #[default]
     Mkv,
     Mp4,
+    Webm,
 }
 
 impl ContainerFormat {
@@ -223,6 +224,7 @@ impl ContainerFormat {
         match self {
             Self::Mkv => "av_mkv",
             Self::Mp4 => "av_mp4",
+            Self::Webm => "av_webm",
         }
     }
 
@@ -230,6 +232,7 @@ impl ContainerFormat {
         match self {
             Self::Mkv => "mkv",
             Self::Mp4 => "mp4",
+            Self::Webm => "webm",
         }
     }
 
@@ -237,6 +240,165 @@ impl ContainerFormat {
         match self {
             Self::Mkv => "MKV",
             Self::Mp4 => "MP4",
+            Self::Webm => "WebM",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MaxResolution {
+    #[default]
+    Source,
+    Uhd4k,
+    Fhd1080,
+    Hd720,
+    Sd480,
+}
+
+impl MaxResolution {
+    pub const ALL: [Self; 5] = [
+        Self::Source,
+        Self::Uhd4k,
+        Self::Fhd1080,
+        Self::Hd720,
+        Self::Sd480,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "Source",
+            Self::Uhd4k => "4K (2160p)",
+            Self::Fhd1080 => "1080p",
+            Self::Hd720 => "720p",
+            Self::Sd480 => "480p",
+        }
+    }
+
+    pub fn bounds(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Source => None,
+            Self::Uhd4k => Some((3840, 2160)),
+            Self::Fhd1080 => Some((1920, 1080)),
+            Self::Hd720 => Some((1280, 720)),
+            Self::Sd480 => Some((854, 480)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FrameRateCap {
+    #[default]
+    Source,
+    Fps60,
+    Fps30,
+    Fps24,
+}
+
+impl FrameRateCap {
+    pub const ALL: [Self; 4] = [Self::Source, Self::Fps60, Self::Fps30, Self::Fps24];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Source => "Same as Source",
+            Self::Fps60 => "60 fps",
+            Self::Fps30 => "30 fps",
+            Self::Fps24 => "24 fps",
+        }
+    }
+
+    pub fn max_fps(self) -> Option<&'static str> {
+        match self {
+            Self::Source => None,
+            Self::Fps60 => Some("60"),
+            Self::Fps30 => Some("30"),
+            Self::Fps24 => Some("23.976"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ProResProfile {
+    Proxy,
+    Lt,
+    #[default]
+    Standard,
+    Hq,
+    ProRes4444,
+}
+
+impl ProResProfile {
+    pub const ALL: [Self; 5] = [
+        Self::Proxy,
+        Self::Lt,
+        Self::Standard,
+        Self::Hq,
+        Self::ProRes4444,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proxy => "Proxy",
+            Self::Lt => "LT",
+            Self::Standard => "Standard",
+            Self::Hq => "HQ",
+            Self::ProRes4444 => "4444",
+        }
+    }
+
+    pub fn cli_value(self) -> &'static str {
+        match self {
+            Self::Proxy => "proxy",
+            Self::Lt => "lt",
+            Self::Standard => "standard",
+            Self::Hq => "hq",
+            Self::ProRes4444 => "4444",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QualityPreset {
+    ArchivalMaster,
+    GeneralLibrary,
+    StreamingMobile,
+}
+
+impl QualityPreset {
+    pub const ALL: [Self; 3] = [
+        Self::ArchivalMaster,
+        Self::GeneralLibrary,
+        Self::StreamingMobile,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::ArchivalMaster => "Archival / Master",
+            Self::GeneralLibrary => "General / Library",
+            Self::StreamingMobile => "Streaming / Mobile",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::ArchivalMaster => "Archival",
+            Self::GeneralLibrary => "General",
+            Self::StreamingMobile => "Streaming",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::ArchivalMaster => "CRF 19 · Slow · 10-bit · MKV",
+            Self::GeneralLibrary => "CRF 22 · Slow · 10-bit · MKV",
+            Self::StreamingMobile => "CRF 27 · Med · 8-bit Main · MP4",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::ArchivalMaster => "Near-transparent master quality (CRF 18–20, slow, 10-bit).",
+            Self::GeneralLibrary => "Balanced personal media library (CRF 22–24, slow, 10-bit).",
+            Self::StreamingMobile => "Max compatibility & small size (CRF 26–28, medium, 8-bit Main).",
         }
     }
 }
@@ -295,6 +457,7 @@ pub enum AudioMode {
     #[default]
     CopyAll,
     Aac192,
+    Aac128,
     Opus128,
 }
 
@@ -303,6 +466,7 @@ impl AudioMode {
         match self {
             Self::CopyAll => "Copy All",
             Self::Aac192 => "AAC 192k",
+            Self::Aac128 => "AAC 128k",
             Self::Opus128 => "Opus 128k",
         }
     }
@@ -330,21 +494,27 @@ pub enum TargetCodec {
     #[default]
     Hevc,
     Av1,
+    Vp9,
+    ProRes,
 }
 
 impl TargetCodec {
+    pub const ALL: [Self; 5] = [Self::H264, Self::Hevc, Self::Av1, Self::Vp9, Self::ProRes];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::H264 => "H.264",
             Self::Hevc => "HEVC",
             Self::Av1 => "AV1",
+            Self::Vp9 => "VP9",
+            Self::ProRes => "ProRes",
         }
     }
 
     pub fn default_bit_depth(self) -> BitDepth {
         match self {
             Self::H264 => BitDepth::Bit8,
-            Self::Hevc | Self::Av1 => BitDepth::Bit10,
+            Self::Hevc | Self::Av1 | Self::Vp9 | Self::ProRes => BitDepth::Bit10,
         }
     }
 
@@ -356,6 +526,9 @@ impl TargetCodec {
             (Self::Hevc, BitDepth::Bit10) => "x265 10-bit",
             (Self::Av1, BitDepth::Bit8) => "SVT-AV1 8-bit",
             (Self::Av1, BitDepth::Bit10) => "SVT-AV1 10-bit",
+            (Self::Vp9, BitDepth::Bit8) => "VP9 8-bit",
+            (Self::Vp9, BitDepth::Bit10) => "VP9 10-bit",
+            (Self::ProRes, _) => "ProRes 10-bit 4:2:2",
         }
     }
 
@@ -367,6 +540,9 @@ impl TargetCodec {
             (Self::Hevc, BitDepth::Bit10) => "x265_10bit",
             (Self::Av1, BitDepth::Bit8) => "svt_av1",
             (Self::Av1, BitDepth::Bit10) => "svt_av1_10bit",
+            (Self::Vp9, BitDepth::Bit8) => "VP9",
+            (Self::Vp9, BitDepth::Bit10) => "VP9_10bit",
+            (Self::ProRes, _) => "ff_prores",
         }
     }
 
@@ -375,6 +551,8 @@ impl TargetCodec {
             Self::H264 => "h264",
             Self::Hevc => "hevc",
             Self::Av1 => "av1",
+            Self::Vp9 => "vp9",
+            Self::ProRes => "prores",
         }
     }
 
@@ -383,26 +561,30 @@ impl TargetCodec {
             Self::H264 => 20.0,
             Self::Hevc => 22.0,
             Self::Av1 => 28.0,
+            Self::Vp9 => 30.0,
+            Self::ProRes => 20.0,
         }
     }
 
     pub fn rf_choices(self) -> [f32; 4] {
         match self {
-            Self::H264 | Self::Hevc => [18.0, 20.0, 22.0, 24.0],
-            Self::Av1 => [24.0, 28.0, 32.0, 36.0],
+            Self::H264 | Self::Hevc => [18.0, 20.0, 22.0, 26.0],
+            Self::Av1 | Self::Vp9 => [24.0, 28.0, 32.0, 36.0],
+            Self::ProRes => [18.0, 20.0, 22.0, 24.0],
         }
     }
 
     pub fn rf_slider_range(self) -> std::ops::RangeInclusive<f32> {
         match self {
-            Self::H264 | Self::Hevc => 14.0..=30.0,
-            Self::Av1 => 18.0..=45.0,
+            Self::H264 | Self::Hevc => 14.0..=32.0,
+            Self::Av1 | Self::Vp9 => 18.0..=45.0,
+            Self::ProRes => 14.0..=30.0,
         }
     }
 
     pub fn preset_cli_value(self, preset: EncoderPreset) -> &'static str {
         match self {
-            Self::H264 | Self::Hevc => match preset {
+            Self::H264 | Self::Hevc | Self::Vp9 => match preset {
                 EncoderPreset::VeryFast => "veryfast",
                 EncoderPreset::Faster => "faster",
                 EncoderPreset::Fast => "fast",
@@ -418,20 +600,36 @@ impl TargetCodec {
                 EncoderPreset::Slow => "4",
                 EncoderPreset::Slower => "3",
             },
+            Self::ProRes => "auto",
+        }
+    }
+
+    pub fn vp9_cpu_used(preset: EncoderPreset) -> &'static str {
+        match preset {
+            EncoderPreset::VeryFast => "5",
+            EncoderPreset::Faster => "4",
+            EncoderPreset::Fast => "3",
+            EncoderPreset::Medium => "2",
+            EncoderPreset::Slow => "1",
+            EncoderPreset::Slower => "0",
         }
     }
 
     pub fn quick_preset_labels(self) -> [&'static str; 3] {
         match self {
-            Self::H264 | Self::Hevc => ["Fast", "Medium", "Slow"],
+            Self::H264 | Self::Hevc | Self::Vp9 => ["Fast", "Medium", "Slow"],
             Self::Av1 => ["Fast (7)", "Med (6)", "Slow (4)"],
+            Self::ProRes => ["Fast", "Standard", "HQ"],
         }
     }
 
     pub fn full_preset_labels(self) -> [&'static str; 6] {
         match self {
-            Self::H264 | Self::Hevc => ["VeryFast", "Faster", "Fast", "Medium", "Slow", "Slower"],
+            Self::H264 | Self::Hevc | Self::Vp9 => {
+                ["VeryFast", "Faster", "Fast", "Medium", "Slow", "Slower"]
+            }
             Self::Av1 => ["10 (Fastest)", "8", "7", "6 (Bal)", "4 (Arch)", "3 (Slow)"],
+            Self::ProRes => ["Auto", "Auto", "Auto", "Auto", "Auto", "Auto"],
         }
     }
 
@@ -458,6 +656,7 @@ impl TargetCodec {
                 EncoderTune::MsSsim,
                 EncoderTune::FastDecode,
             ],
+            Self::Vp9 | Self::ProRes => &[EncoderTune::None],
         }
     }
 
@@ -484,6 +683,7 @@ impl TargetCodec {
                 (EncoderProfile::Auto, "Auto"),
                 (EncoderProfile::Main, "Main"),
             ],
+            (Self::Vp9 | Self::ProRes, _) => &[(EncoderProfile::Auto, "Auto")],
         }
     }
 
@@ -502,6 +702,7 @@ impl TargetCodec {
                 Some("main10")
             }
             (Self::Av1, _, EncoderProfile::Main | EncoderProfile::High) => Some("main"),
+            (Self::Vp9 | Self::ProRes, _, _) => None,
         }
     }
 
@@ -515,6 +716,8 @@ impl TargetCodec {
             Self::H264 => matches!(lower.as_str(), "h264" | "avc"),
             Self::Hevc => matches!(lower.as_str(), "hevc" | "h265" | "av1" | "vp9"),
             Self::Av1 => matches!(lower.as_str(), "av1"),
+            Self::Vp9 => matches!(lower.as_str(), "vp9" | "av1"),
+            Self::ProRes => matches!(lower.as_str(), "prores"),
         }
     }
 }
@@ -563,6 +766,12 @@ pub struct ConvertConfig {
     #[serde(default)]
     pub profile: EncoderProfile,
     #[serde(default)]
+    pub prores_profile: ProResProfile,
+    #[serde(default)]
+    pub max_resolution: MaxResolution,
+    #[serde(default)]
+    pub frame_rate_cap: FrameRateCap,
+    #[serde(default)]
     pub av1_film_grain: u8,
     #[serde(default)]
     pub audio_mode: AudioMode,
@@ -592,9 +801,12 @@ impl Default for ConvertConfig {
             bit_depth: TargetCodec::Hevc.default_bit_depth(),
             container: ContainerFormat::Mkv,
             rf: TargetCodec::Hevc.default_rf(),
-            preset: EncoderPreset::Medium,
+            preset: EncoderPreset::Slow,
             tune: EncoderTune::None,
             profile: EncoderProfile::Auto,
+            prores_profile: ProResProfile::Standard,
+            max_resolution: MaxResolution::Source,
+            frame_rate_cap: FrameRateCap::Source,
             av1_film_grain: 0,
             audio_mode: AudioMode::CopyAll,
             subtitle_mode: SubtitleMode::CopyAll,
@@ -613,10 +825,128 @@ impl Default for ConvertConfig {
 }
 
 impl ConvertConfig {
+    pub fn apply_quality_preset(&mut self, preset: QualityPreset) {
+        let codec = self.target_codec;
+        let backend = self.backend;
+        match preset {
+            QualityPreset::ArchivalMaster => {
+                self.bit_depth = BitDepth::Bit10;
+                self.container = ContainerFormat::Mkv;
+                self.preset = EncoderPreset::Slow;
+                self.profile = EncoderProfile::Auto;
+                self.prores_profile = ProResProfile::Hq;
+                self.audio_mode = AudioMode::CopyAll;
+                self.subtitle_mode = SubtitleMode::CopyAll;
+                self.preserve_hdr = true;
+                self.rf = match (backend, codec) {
+                    (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 100.0,
+                    (EncodeBackend::FfmpegVaapi, _) => 20.0,
+                    (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => 24.0,
+                    (EncodeBackend::FfmpegNvenc, _) => 20.0,
+                    (_, TargetCodec::Av1 | TargetCodec::Vp9) => 24.0,
+                    (_, _) => 19.0,
+                };
+            }
+            QualityPreset::GeneralLibrary => {
+                self.bit_depth = BitDepth::Bit10;
+                self.container = ContainerFormat::Mkv;
+                self.preset = EncoderPreset::Slow;
+                self.profile = EncoderProfile::Auto;
+                self.prores_profile = ProResProfile::Standard;
+                self.audio_mode = AudioMode::CopyAll;
+                self.subtitle_mode = SubtitleMode::CopyAll;
+                self.preserve_hdr = true;
+                self.rf = match (backend, codec) {
+                    (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 130.0,
+                    (EncodeBackend::FfmpegVaapi, _) => 26.0,
+                    (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => 30.0,
+                    (EncodeBackend::FfmpegNvenc, _) => 26.0,
+                    (_, TargetCodec::Av1) => 28.0,
+                    (_, TargetCodec::Vp9) => 30.0,
+                    (_, _) => 22.0,
+                };
+            }
+            QualityPreset::StreamingMobile => {
+                self.bit_depth = BitDepth::Bit8;
+                self.container = if codec == TargetCodec::Vp9 {
+                    ContainerFormat::Webm
+                } else {
+                    ContainerFormat::Mp4
+                };
+                self.preset = EncoderPreset::Medium;
+                self.profile = EncoderProfile::Main;
+                self.prores_profile = ProResProfile::Proxy;
+                self.audio_mode = if self.container == ContainerFormat::Webm {
+                    AudioMode::Opus128
+                } else {
+                    AudioMode::Aac128
+                };
+                self.preserve_hdr = false;
+                self.rf = match (backend, codec) {
+                    (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => 155.0,
+                    (EncodeBackend::FfmpegVaapi, _) => 30.0,
+                    (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => 34.0,
+                    (EncodeBackend::FfmpegNvenc, _) => 30.0,
+                    (_, TargetCodec::Av1 | TargetCodec::Vp9) => 34.0,
+                    (_, _) => 27.0,
+                };
+            }
+        }
+        if backend.is_gpu() && codec == TargetCodec::H264 {
+            self.bit_depth = BitDepth::Bit8;
+        }
+    }
+
+    pub fn active_quality_preset(&self) -> Option<QualityPreset> {
+        let is_archival_rf = match (self.backend, self.target_codec) {
+            (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => self.rf <= 115.0,
+            (_, TargetCodec::Av1 | TargetCodec::Vp9) => self.rf <= 26.0,
+            _ => (18.0..=20.5).contains(&self.rf),
+        };
+        let is_general_rf = match (self.backend, self.target_codec) {
+            (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => (120.0..=145.0).contains(&self.rf),
+            (EncodeBackend::FfmpegVaapi | EncodeBackend::FfmpegNvenc, _) => {
+                (24.0..=27.5).contains(&self.rf)
+            }
+            (_, TargetCodec::Av1 | TargetCodec::Vp9) => (27.0..=31.0).contains(&self.rf),
+            _ => (21.5..=24.5).contains(&self.rf),
+        };
+        let is_streaming_rf = match (self.backend, self.target_codec) {
+            (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => self.rf >= 150.0,
+            (EncodeBackend::FfmpegVaapi | EncodeBackend::FfmpegNvenc, _) => self.rf >= 28.0,
+            (_, TargetCodec::Av1 | TargetCodec::Vp9) => self.rf >= 32.0,
+            _ => (25.5..=29.0).contains(&self.rf),
+        };
+
+        if self.bit_depth == BitDepth::Bit10
+            && matches!(self.preset, EncoderPreset::Slow | EncoderPreset::Slower)
+            && is_archival_rf
+            && self.container == ContainerFormat::Mkv
+        {
+            return Some(QualityPreset::ArchivalMaster);
+        }
+        if self.bit_depth == BitDepth::Bit10
+            && matches!(self.preset, EncoderPreset::Slow | EncoderPreset::Medium)
+            && is_general_rf
+            && self.container == ContainerFormat::Mkv
+        {
+            return Some(QualityPreset::GeneralLibrary);
+        }
+        if self.effective_bit_depth() == BitDepth::Bit8
+            && matches!(self.preset, EncoderPreset::Medium | EncoderPreset::Fast)
+            && is_streaming_rf
+        {
+            return Some(QualityPreset::StreamingMobile);
+        }
+        None
+    }
+
     pub fn effective_bit_depth(&self) -> BitDepth {
         // Hardware H.264 (both AMD VAAPI and NVIDIA NVENC) is 8-bit only;
-        // HEVC & AV1 hardware encoders support both 8-bit and 10-bit.
-        if self.backend.is_gpu() && self.target_codec == TargetCodec::H264 {
+        // ProRes is always 10-bit; HEVC & AV1 hardware encoders support both 8-bit and 10-bit.
+        if self.target_codec == TargetCodec::ProRes {
+            BitDepth::Bit10
+        } else if self.backend.is_gpu() && self.target_codec == TargetCodec::H264 {
             BitDepth::Bit8
         } else {
             self.bit_depth
@@ -634,6 +964,9 @@ impl ConvertConfig {
                 (TargetCodec::Hevc, BitDepth::Bit10) => "libx265 10-bit",
                 (TargetCodec::Av1, BitDepth::Bit8) => "libsvtav1 8-bit",
                 (TargetCodec::Av1, BitDepth::Bit10) => "libsvtav1 10-bit",
+                (TargetCodec::Vp9, BitDepth::Bit8) => "libvpx-vp9 8-bit",
+                (TargetCodec::Vp9, BitDepth::Bit10) => "libvpx-vp9 10-bit",
+                (TargetCodec::ProRes, _) => "prores_ks 10-bit",
             },
             EncodeBackend::FfmpegVaapi => match (self.target_codec, depth) {
                 (TargetCodec::H264, _) => "h264_vaapi 8-bit GPU",
@@ -641,6 +974,8 @@ impl ConvertConfig {
                 (TargetCodec::Hevc, BitDepth::Bit10) => "hevc_vaapi 10-bit GPU",
                 (TargetCodec::Av1, BitDepth::Bit8) => "av1_vaapi 8-bit GPU",
                 (TargetCodec::Av1, BitDepth::Bit10) => "av1_vaapi 10-bit GPU",
+                (TargetCodec::Vp9, _) => "vp9_vaapi GPU",
+                (TargetCodec::ProRes, _) => "prores_ks 10-bit CPU",
             },
             EncodeBackend::FfmpegNvenc => match (self.target_codec, depth) {
                 (TargetCodec::H264, _) => "h264_nvenc 8-bit GPU",
@@ -648,6 +983,8 @@ impl ConvertConfig {
                 (TargetCodec::Hevc, BitDepth::Bit10) => "hevc_nvenc 10-bit GPU",
                 (TargetCodec::Av1, BitDepth::Bit8) => "av1_nvenc 8-bit GPU",
                 (TargetCodec::Av1, BitDepth::Bit10) => "av1_nvenc 10-bit GPU",
+                (TargetCodec::Vp9, _) => "libvpx-vp9 CPU",
+                (TargetCodec::ProRes, _) => "prores_ks 10-bit CPU",
             },
         }
     }
@@ -661,12 +998,15 @@ impl ConvertConfig {
             (EncodeBackend::FfmpegVaapi, TargetCodec::H264) => "h264_vaapi",
             (EncodeBackend::FfmpegVaapi, TargetCodec::Hevc) => "hevc_vaapi",
             (EncodeBackend::FfmpegVaapi, TargetCodec::Av1) => "av1_vaapi",
+            (EncodeBackend::FfmpegVaapi, TargetCodec::Vp9) => "vp9_vaapi",
             (EncodeBackend::FfmpegNvenc, TargetCodec::H264) => "h264_nvenc",
             (EncodeBackend::FfmpegNvenc, TargetCodec::Hevc) => "hevc_nvenc",
             (EncodeBackend::FfmpegNvenc, TargetCodec::Av1) => "av1_nvenc",
             (_, TargetCodec::H264) => "libx264",
             (_, TargetCodec::Hevc) => "libx265",
             (_, TargetCodec::Av1) => "libsvtav1",
+            (_, TargetCodec::Vp9) => "libvpx-vp9",
+            (_, TargetCodec::ProRes) => "prores_ks",
         }
     }
 
@@ -1403,11 +1743,38 @@ pub fn build_handbrake_args(
         cfg.container.cli_format().to_string(),
         "-e".to_string(),
         cfg.handbrake_encoder().to_string(),
-        "-q".to_string(),
-        rf_str,
-        "--encoder-preset".to_string(),
-        cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
-        "--vfr".to_string(),
+    ]);
+
+    if cfg.target_codec == TargetCodec::ProRes {
+        args.extend([
+            "--encoder-profile".to_string(),
+            cfg.prores_profile.cli_value().to_string(),
+        ]);
+    } else {
+        args.extend([
+            "-q".to_string(),
+            rf_str,
+            "--encoder-preset".to_string(),
+            cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
+        ]);
+    }
+
+    if let Some(fps) = cfg.frame_rate_cap.max_fps() {
+        args.extend(["-r".to_string(), fps.to_string(), "--pfr".to_string()]);
+    } else {
+        args.push("--vfr".to_string());
+    }
+
+    if let Some((max_w, max_h)) = cfg.max_resolution.bounds() {
+        args.extend([
+            "-X".to_string(),
+            max_w.to_string(),
+            "-Y".to_string(),
+            max_h.to_string(),
+        ]);
+    }
+
+    args.extend([
         "--crop-mode".to_string(),
         if cfg.auto_crop { "auto" } else { "none" }.to_string(),
     ]);
@@ -1422,11 +1789,13 @@ pub fn build_handbrake_args(
         }
     }
 
-    if let Some(profile) = cfg
-        .target_codec
-        .profile_cli_value(cfg.bit_depth, cfg.profile)
-    {
-        args.extend(["--encoder-profile".to_string(), profile.to_string()]);
+    if cfg.target_codec != TargetCodec::ProRes {
+        if let Some(profile) = cfg
+            .target_codec
+            .profile_cli_value(cfg.bit_depth, cfg.profile)
+        {
+            args.extend(["--encoder-profile".to_string(), profile.to_string()]);
+        }
     }
 
     if let Some(encopts) = cfg.effective_encopts() {
@@ -1464,6 +1833,15 @@ pub fn build_handbrake_args(
                 "192".to_string(),
             ]);
         }
+        AudioMode::Aac128 => {
+            args.extend([
+                "--all-audio".to_string(),
+                "-E".to_string(),
+                "av_aac".to_string(),
+                "-B".to_string(),
+                "128".to_string(),
+            ]);
+        }
         AudioMode::Opus128 => {
             args.extend([
                 "--all-audio".to_string(),
@@ -1497,8 +1875,9 @@ pub fn build_ffmpeg_args(
     args.extend_from_slice(ffmpeg_cmd);
     args.extend(["-y".to_string(), "-hide_banner".to_string(), "-v".to_string(), "error".to_string()]);
 
-    let is_vaapi = cfg.backend == EncodeBackend::FfmpegVaapi;
-    if is_vaapi {
+    let use_vaapi_hw =
+        cfg.backend == EncodeBackend::FfmpegVaapi && cfg.target_codec != TargetCodec::ProRes;
+    if use_vaapi_hw {
         let dev = vaapi_device.unwrap_or("/dev/dri/renderD128");
         args.extend(["-vaapi_device".to_string(), dev.to_string()]);
     }
@@ -1527,139 +1906,185 @@ pub fn build_ffmpeg_args(
         "0".to_string(),
     ]);
 
-    if cfg.container == ContainerFormat::Mkv {
+    if let Some(fps) = cfg.frame_rate_cap.max_fps() {
+        args.extend(["-fpsmax".to_string(), fps.to_string()]);
+    } else if cfg.container == ContainerFormat::Mkv {
         // Preserve original VFR / 23.976fps MKV timestamps without CFR frame duplication
         args.extend(["-fps_mode".to_string(), "passthrough".to_string()]);
     }
 
     let depth = cfg.effective_bit_depth();
+    let mut base_filters: Vec<String> = Vec::new();
+    if cfg.decomb {
+        base_filters.push("yadif=mode=send_frame:parity=auto:deint=interlaced".to_string());
+    }
+    if let Some((max_w, max_h)) = cfg.max_resolution.bounds() {
+        base_filters.push(format!(
+            "scale='min({max_w},iw)':'min({max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+        ));
+    }
 
-    match cfg.backend {
-        EncodeBackend::FfmpegVaapi => {
-            let upload_fmt = match depth {
-                BitDepth::Bit8 => "nv12",
-                BitDepth::Bit10 => "p010",
-            };
-            let vf = if cfg.decomb {
-                format!(
-                    "yadif=mode=send_frame:parity=auto:deint=interlaced,format={upload_fmt},hwupload"
-                )
-            } else {
-                format!("format={upload_fmt},hwupload")
-            };
-            args.extend([
-                "-vf".to_string(),
-                vf,
-                "-c:v".to_string(),
-                cfg.ffmpeg_encoder().to_string(),
-                "-rc_mode".to_string(),
-                "CQP".to_string(),
-            ]);
-
-            let q_int = cfg.rf.round() as i32;
-            if cfg.target_codec == TargetCodec::Av1 {
-                args.extend(["-global_quality".to_string(), q_int.to_string()]);
-            } else {
-                args.extend(["-qp".to_string(), q_int.to_string()]);
-            }
-
-            if cfg.target_codec == TargetCodec::Hevc {
-                args.extend(["-bf".to_string(), "2".to_string()]);
-            }
-
-            if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
-                args.extend(["-profile:v".to_string(), profile.to_string()]);
-            }
+    let ff_enc = cfg.ffmpeg_encoder();
+    if ff_enc == "prores_ks" {
+        if !base_filters.is_empty() {
+            args.extend(["-vf".to_string(), base_filters.join(",")]);
         }
-        EncodeBackend::FfmpegNvenc => {
-            // NVIDIA NVENC GPU backend: h264_nvenc (8-bit), hevc_nvenc (8/10-bit), av1_nvenc (8/10-bit)
-            let pix_fmt = match depth {
-                BitDepth::Bit8 => "yuv420p",
-                BitDepth::Bit10 => "p010le",
-            };
-            if cfg.decomb {
+        let pix_fmt = if cfg.prores_profile == ProResProfile::ProRes4444 {
+            "yuva444p10le"
+        } else {
+            "yuv422p10le"
+        };
+        args.extend([
+            "-c:v".to_string(),
+            "prores_ks".to_string(),
+            "-profile:v".to_string(),
+            cfg.prores_profile.cli_value().to_string(),
+            "-pix_fmt".to_string(),
+            pix_fmt.to_string(),
+        ]);
+    } else if ff_enc == "libvpx-vp9" {
+        if !base_filters.is_empty() {
+            args.extend(["-vf".to_string(), base_filters.join(",")]);
+        }
+        let pix_fmt = match depth {
+            BitDepth::Bit8 => "yuv420p",
+            BitDepth::Bit10 => "yuv420p10le",
+        };
+        args.extend([
+            "-c:v".to_string(),
+            "libvpx-vp9".to_string(),
+            "-pix_fmt".to_string(),
+            pix_fmt.to_string(),
+            "-crf".to_string(),
+            format!("{}", cfg.rf.round() as i32),
+            "-b:v".to_string(),
+            "0".to_string(),
+            "-cpu-used".to_string(),
+            TargetCodec::vp9_cpu_used(cfg.preset).to_string(),
+            "-row-mt".to_string(),
+            "1".to_string(),
+        ]);
+    } else {
+        match cfg.backend {
+            EncodeBackend::FfmpegVaapi => {
+                let upload_fmt = match depth {
+                    BitDepth::Bit8 => "nv12",
+                    BitDepth::Bit10 => "p010",
+                };
+                base_filters.push(format!("format={upload_fmt}"));
+                base_filters.push("hwupload".to_string());
                 args.extend([
                     "-vf".to_string(),
-                    "yadif=mode=send_frame:parity=auto:deint=interlaced".to_string(),
+                    base_filters.join(","),
+                    "-c:v".to_string(),
+                    ff_enc.to_string(),
+                    "-rc_mode".to_string(),
+                    "CQP".to_string(),
                 ]);
-            }
-            let cq_int = cfg.rf.round() as i32;
-            let nv_preset = ConvertConfig::nvenc_preset_cli(cfg.preset);
-            args.extend([
-                "-c:v".to_string(),
-                cfg.ffmpeg_encoder().to_string(),
-                "-pix_fmt".to_string(),
-                pix_fmt.to_string(),
-                "-preset".to_string(),
-                nv_preset.to_string(),
-                "-tune".to_string(),
-                "hq".to_string(),
-                "-rc".to_string(),
-                "vbr".to_string(),
-                "-cq".to_string(),
-                cq_int.to_string(),
-                "-b:v".to_string(),
-                "0".to_string(),
-                "-spatial-aq".to_string(),
-                "1".to_string(),
-            ]);
 
-            if matches!(cfg.preset, EncoderPreset::Slow | EncoderPreset::Slower) {
-                args.extend(["-multipass".to_string(), "qres".to_string()]);
-            }
-
-            if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
-                args.extend(["-profile:v".to_string(), profile.to_string()]);
-            } else if cfg.target_codec == TargetCodec::Hevc && depth == BitDepth::Bit10 {
-                args.extend(["-profile:v".to_string(), "main10".to_string()]);
-            }
-        }
-        EncodeBackend::FfmpegCpu | EncodeBackend::HandBrakeCpu => {
-            // FFmpeg CPU backend: libx264, libx265, libsvtav1
-            let pix_fmt = match depth {
-                BitDepth::Bit8 => "yuv420p",
-                BitDepth::Bit10 => "yuv420p10le",
-            };
-            if cfg.decomb {
-                args.extend([
-                    "-vf".to_string(),
-                    "yadif=mode=send_frame:parity=auto:deint=interlaced".to_string(),
-                ]);
-            }
-            let crf_str = if (cfg.rf - cfg.rf.round()).abs() < 0.01 {
-                format!("{:.0}", cfg.rf)
-            } else {
-                format!("{:.1}", cfg.rf)
-            };
-            args.extend([
-                "-c:v".to_string(),
-                cfg.ffmpeg_encoder().to_string(),
-                "-pix_fmt".to_string(),
-                pix_fmt.to_string(),
-                "-crf".to_string(),
-                crf_str,
-                "-preset".to_string(),
-                cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
-            ]);
-
-            if cfg.target_codec != TargetCodec::Av1 {
-                if let Some(tune) = cfg.tune.cli_value() {
-                    if cfg.target_codec.tune_options().contains(&cfg.tune) {
-                        args.extend(["-tune".to_string(), tune.to_string()]);
-                    }
+                let q_int = cfg.rf.round() as i32;
+                if matches!(cfg.target_codec, TargetCodec::Av1 | TargetCodec::Vp9) {
+                    args.extend(["-global_quality".to_string(), q_int.to_string()]);
+                } else {
+                    args.extend(["-qp".to_string(), q_int.to_string()]);
                 }
+
+                if cfg.target_codec == TargetCodec::Hevc {
+                    args.extend(["-bf".to_string(), "2".to_string()]);
+                }
+
                 if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
                     args.extend(["-profile:v".to_string(), profile.to_string()]);
                 }
             }
-
-            if let Some(encopts) = cfg.effective_encopts() {
-                let param_flag = match cfg.target_codec {
-                    TargetCodec::H264 => "-x264-params",
-                    TargetCodec::Hevc => "-x265-params",
-                    TargetCodec::Av1 => "-svtav1-params",
+            EncodeBackend::FfmpegNvenc => {
+                let pix_fmt = match depth {
+                    BitDepth::Bit8 => "yuv420p",
+                    BitDepth::Bit10 => "p010le",
                 };
-                args.extend([param_flag.to_string(), encopts]);
+                if !base_filters.is_empty() {
+                    args.extend(["-vf".to_string(), base_filters.join(",")]);
+                }
+                let cq_int = cfg.rf.round() as i32;
+                let nv_preset = ConvertConfig::nvenc_preset_cli(cfg.preset);
+                args.extend([
+                    "-c:v".to_string(),
+                    ff_enc.to_string(),
+                    "-pix_fmt".to_string(),
+                    pix_fmt.to_string(),
+                    "-preset".to_string(),
+                    nv_preset.to_string(),
+                    "-tune".to_string(),
+                    "hq".to_string(),
+                    "-rc".to_string(),
+                    "vbr".to_string(),
+                    "-cq".to_string(),
+                    cq_int.to_string(),
+                    "-b:v".to_string(),
+                    "0".to_string(),
+                    "-spatial-aq".to_string(),
+                    "1".to_string(),
+                ]);
+
+                if matches!(cfg.preset, EncoderPreset::Slow | EncoderPreset::Slower) {
+                    args.extend(["-multipass".to_string(), "qres".to_string()]);
+                }
+
+                if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
+                    args.extend(["-profile:v".to_string(), profile.to_string()]);
+                } else if cfg.target_codec == TargetCodec::Hevc && depth == BitDepth::Bit10 {
+                    args.extend(["-profile:v".to_string(), "main10".to_string()]);
+                }
+            }
+            EncodeBackend::FfmpegCpu | EncodeBackend::HandBrakeCpu => {
+                let pix_fmt = match depth {
+                    BitDepth::Bit8 => "yuv420p",
+                    BitDepth::Bit10 => "yuv420p10le",
+                };
+                if !base_filters.is_empty() {
+                    args.extend(["-vf".to_string(), base_filters.join(",")]);
+                }
+                let crf_str = if (cfg.rf - cfg.rf.round()).abs() < 0.01 {
+                    format!("{:.0}", cfg.rf)
+                } else {
+                    format!("{:.1}", cfg.rf)
+                };
+                args.extend([
+                    "-c:v".to_string(),
+                    ff_enc.to_string(),
+                    "-pix_fmt".to_string(),
+                    pix_fmt.to_string(),
+                    "-crf".to_string(),
+                    crf_str,
+                    "-preset".to_string(),
+                    cfg.target_codec.preset_cli_value(cfg.preset).to_string(),
+                ]);
+
+                if cfg.target_codec != TargetCodec::Av1 {
+                    if let Some(tune) = cfg.tune.cli_value() {
+                        if cfg.target_codec.tune_options().contains(&cfg.tune) {
+                            args.extend(["-tune".to_string(), tune.to_string()]);
+                        }
+                    }
+                    if let Some(profile) = cfg.target_codec.profile_cli_value(depth, cfg.profile) {
+                        args.extend(["-profile:v".to_string(), profile.to_string()]);
+                    }
+                }
+
+                if let Some(encopts) = cfg.effective_encopts() {
+                    let param_flag = match cfg.target_codec {
+                        TargetCodec::H264 => "-x264-params",
+                        TargetCodec::Hevc => "-x265-params",
+                        TargetCodec::Av1 => "-svtav1-params",
+                        TargetCodec::Vp9 | TargetCodec::ProRes => "-x265-params",
+                    };
+                    if matches!(
+                        cfg.target_codec,
+                        TargetCodec::H264 | TargetCodec::Hevc | TargetCodec::Av1
+                    ) {
+                        args.extend([param_flag.to_string(), encopts]);
+                    }
+                }
             }
         }
     }
@@ -1677,6 +2102,14 @@ pub fn build_ffmpeg_args(
                 "192k".to_string(),
             ]);
         }
+        AudioMode::Aac128 => {
+            args.extend([
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "128k".to_string(),
+            ]);
+        }
         AudioMode::Opus128 => {
             args.extend([
                 "-c:a".to_string(),
@@ -1688,10 +2121,11 @@ pub fn build_ffmpeg_args(
     }
 
     // Subtitles & MKV font attachments
-    if cfg.subtitle_mode == SubtitleMode::CopyAll {
+    if cfg.subtitle_mode == SubtitleMode::CopyAll && cfg.container != ContainerFormat::Webm {
         let sub_codec = match cfg.container {
             ContainerFormat::Mkv => "copy",
             ContainerFormat::Mp4 => "mov_text",
+            ContainerFormat::Webm => "webvtt",
         };
         args.extend(["-c:s".to_string(), sub_codec.to_string()]);
         if cfg.container == ContainerFormat::Mkv {
@@ -2766,6 +3200,68 @@ gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0\n";
         assert!(nv_av1_args.contains(&"p010le".to_string()));
         assert!(nv_av1_args.contains(&"p5".to_string()));
         assert!(nv_av1_args.contains(&"30".to_string()));
+
+        // QualityPreset tests: Archival / General / Streaming
+        let mut qcfg = ConvertConfig::default();
+        qcfg.apply_quality_preset(QualityPreset::ArchivalMaster);
+        assert_eq!(qcfg.bit_depth, BitDepth::Bit10);
+        assert_eq!(qcfg.preset, EncoderPreset::Slow);
+        assert!((qcfg.rf - 19.0).abs() < 0.01);
+        assert_eq!(qcfg.active_quality_preset(), Some(QualityPreset::ArchivalMaster));
+
+        qcfg.apply_quality_preset(QualityPreset::GeneralLibrary);
+        assert_eq!(qcfg.bit_depth, BitDepth::Bit10);
+        assert_eq!(qcfg.preset, EncoderPreset::Slow);
+        assert!((qcfg.rf - 22.0).abs() < 0.01);
+        assert_eq!(qcfg.active_quality_preset(), Some(QualityPreset::GeneralLibrary));
+
+        qcfg.apply_quality_preset(QualityPreset::StreamingMobile);
+        assert_eq!(qcfg.bit_depth, BitDepth::Bit8);
+        assert_eq!(qcfg.preset, EncoderPreset::Medium);
+        assert_eq!(qcfg.profile, EncoderProfile::Main);
+        assert_eq!(qcfg.container, ContainerFormat::Mp4);
+        assert!((qcfg.rf - 27.0).abs() < 0.01);
+        assert_eq!(qcfg.active_quality_preset(), Some(QualityPreset::StreamingMobile));
+
+        // VP9 + 1080p scale + 30fps cap in FFmpeg
+        let vp9_cfg = ConvertConfig {
+            backend: EncodeBackend::FfmpegCpu,
+            target_codec: TargetCodec::Vp9,
+            container: ContainerFormat::Webm,
+            max_resolution: MaxResolution::Fhd1080,
+            frame_rate_cap: FrameRateCap::Fps30,
+            rf: 30.0,
+            ..ConvertConfig::default()
+        };
+        let vp9_args = build_ffmpeg_args(
+            &["ffmpeg".to_string()],
+            Path::new("/tmp/in.mkv"),
+            Path::new("/tmp/out.webm"),
+            None,
+            &vp9_cfg,
+            false,
+        );
+        assert!(vp9_args.contains(&"libvpx-vp9".to_string()));
+        assert!(vp9_args.contains(&"-fpsmax".to_string()));
+        assert!(vp9_args.contains(&"30".to_string()));
+        assert!(vp9_args.iter().any(|a| a.contains("scale='min(1920,iw)'")));
+
+        // ProRes HQ in HandBrakeCLI
+        let prores_cfg = ConvertConfig {
+            backend: EncodeBackend::HandBrakeCpu,
+            target_codec: TargetCodec::ProRes,
+            prores_profile: ProResProfile::Hq,
+            ..ConvertConfig::default()
+        };
+        let prores_args = build_handbrake_args(
+            &hb,
+            Path::new("/tmp/in.mkv"),
+            Path::new("/tmp/out.mkv"),
+            Path::new("/tmp"),
+            &prores_cfg,
+        );
+        assert!(prores_args.contains(&"ff_prores".to_string()));
+        assert!(prores_args.contains(&"hq".to_string()));
     }
 
     #[test]

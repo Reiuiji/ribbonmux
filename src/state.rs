@@ -14,13 +14,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::media::{
     AudioMode, BitDepth, ContainerFormat, ConvertConfig, EncodeBackend, EncoderPreset,
-    EncoderProfile, EncoderTune, HistoryRecord, MountInfo, OriginalPolicy, ProbeInfo, StagingMode,
-    SubtitleMode, TargetCodec, ToolChain, VerifyMode, VerifyOutcome, build_ffmpeg_args,
-    build_handbrake_args, copy_with_verify, detect_mount_info, discover_videos, ffprobe_file,
-    format_bytes, format_bytes_signed, format_duration, generate_csv_report,
-    generate_markdown_report, in_place_temp_path, resolve_target_path, run_ffmpeg_with_progress,
-    run_handbrake_with_progress, safe_finalize_output, should_use_in_place, unix_timestamp_now,
-    verify_output,
+    EncoderProfile, EncoderTune, FrameRateCap, HistoryRecord, MaxResolution, MountInfo,
+    OriginalPolicy, ProResProfile, ProbeInfo, QualityPreset, StagingMode, SubtitleMode,
+    TargetCodec, ToolChain, VerifyMode, VerifyOutcome, build_ffmpeg_args, build_handbrake_args,
+    copy_with_verify, detect_mount_info, discover_videos, ffprobe_file, format_bytes,
+    format_bytes_signed, format_duration, generate_csv_report, generate_markdown_report,
+    in_place_temp_path, resolve_target_path, run_ffmpeg_with_progress, run_handbrake_with_progress,
+    safe_finalize_output, should_use_in_place, unix_timestamp_now, verify_output,
 };
 use crate::stats::{SystemStats, TelemetryReader};
 
@@ -34,6 +34,14 @@ pub enum ActiveTab {
     Report,
     Logs,
     Stats,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncodingSubTab {
+    #[default]
+    Video,
+    Dimensions,
+    AudioSubs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +189,7 @@ pub struct AppState {
     pub resolved_mount: Option<MountInfo>,
     pub config: ConvertConfig,
     pub tab: ActiveTab,
+    pub encoding_sub_tab: EncodingSubTab,
     pub appearance: ColorScheme,
     pub items: Vec<MediaItem>,
     pub collapsed_dirs: HashSet<String>,
@@ -215,6 +224,7 @@ impl Default for AppState {
             resolved_mount: None,
             config: ConvertConfig::default(),
             tab: ActiveTab::Queue,
+            encoding_sub_tab: EncodingSubTab::Video,
             appearance: ColorScheme::System,
             items: Vec::new(),
             collapsed_dirs: HashSet::new(),
@@ -817,6 +827,41 @@ impl AppState {
                 }
             }
         }
+        if codec == TargetCodec::ProRes && self.config.min_savings_pct > 0.0 {
+            self.config.min_savings_pct = 0.0;
+        }
+        self.persist_settings();
+    }
+
+    pub fn apply_quality_preset(&mut self, preset: QualityPreset) {
+        self.config.apply_quality_preset(preset);
+        self.persist_settings();
+        self.set_banner(
+            false,
+            format!(
+                "Applied {} preset ({} {} · {} {:.0} · {}).",
+                preset.title(),
+                self.config.target_codec.label(),
+                self.config.effective_bit_depth().label(),
+                self.config.quality_metric_label(),
+                self.config.rf,
+                self.config.preset_summary()
+            ),
+        );
+    }
+
+    pub fn set_prores_profile(&mut self, profile: ProResProfile) {
+        self.config.prores_profile = profile;
+        self.persist_settings();
+    }
+
+    pub fn set_max_resolution(&mut self, res: MaxResolution) {
+        self.config.max_resolution = res;
+        self.persist_settings();
+    }
+
+    pub fn set_frame_rate_cap(&mut self, cap: FrameRateCap) {
+        self.config.frame_rate_cap = cap;
         self.persist_settings();
     }
 
